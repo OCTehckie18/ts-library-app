@@ -1,0 +1,37 @@
+import mongoose, { Schema, Document } from "mongoose";
+
+export interface IBook extends Document {
+  title: string;
+  author: string;
+  isbn: string;
+  category: string;
+  totalCopies: number;
+  availableCopies: number;
+  description: string;
+  tags: string[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const BookSchema = new Schema<IBook>(
+  {
+    title: { type: String, required: true, trim: true },
+    author: { type: String, required: true, trim: true },
+    isbn: { type: String, required: true, unique: true },
+    category: { type: String, required: true, index: true },
+    totalCopies: { type: Number, required: true, min: 0 },
+    availableCopies: { type: Number, required: true, min: 0 },
+    description: { type: String },
+    tags: [{ type: String, index: true }],
+  },
+  { timestamps: true }
+);
+
+// Query Optimization: Text index for search
+BookSchema.index({ title: "text", author: "text", description: "text" });
+
+// Query Optimization: Composite index for pagination and filtering
+BookSchema.index({ category: 1, _id: -1 });
+BookSchema.index({ availableCopies: 1, _id: -1 });
+
+export const Book = mongoose.model<IBook>("Book", BookSchema);
