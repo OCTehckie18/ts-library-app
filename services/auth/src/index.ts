@@ -2,6 +2,7 @@ import express from "express";
 import mongoose from "mongoose";
 import cors from "cors";
 import authRoutes from "./routes/authRoutes.js";
+import passport from "passport";
 import { configureOAuth } from "./oauth/strategies.js";
 
 const PORT = process.env.AUTH_PORT ?? 3001;
@@ -13,6 +14,7 @@ app.use(express.json());
 app.use(cors());
 
 // Configure OAuth strategies
+app.use(passport.initialize());
 configureOAuth();
 
 // Routes

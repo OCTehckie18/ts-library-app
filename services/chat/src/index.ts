@@ -18,7 +18,7 @@ const io = new Server(httpServer, {
   }
 });
 
-app.get("/health", (req, res) => {
+app.get("/health", (_req, res) => {
   res.json({ status: "healthy", service: "chat" });
 });
 
