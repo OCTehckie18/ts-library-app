@@ -20,7 +20,7 @@ configureOAuth();
 // Routes
 app.use("/auth", authRoutes);
 
-app.get("/health", (req, res) => {
+app.get("/health", (_req, res) => {
   res.json({ status: "healthy", service: "auth" });
 });
 
@@ -28,7 +28,7 @@ async function start() {
   try {
     await mongoose.connect(MONGO_URI);
     console.log("Connected to MongoDB for Auth Service");
-    
+
     app.listen(PORT, () => {
       console.log(`Auth Service running on port ${PORT}`);
     });

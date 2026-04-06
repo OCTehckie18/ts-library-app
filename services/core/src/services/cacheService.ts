@@ -40,8 +40,7 @@ export class CacheService {
         const { value, delta, expiry } = parsed;
 
         const now = Date.now();
-        const ttlMs = ttlSeconds * 1000;
-        
+
         // Gap is how much time is left before actual expiration
         const remainingLife = expiry - now;
 
@@ -79,10 +78,10 @@ export class CacheService {
     computeFn: () => Promise<T>
   ): Promise<T> {
     const start = Date.now();
-    
+
     // Execute the heavy computation
     const value = await computeFn();
-    
+
     const end = Date.now();
     const delta = end - start; // Time taken to compute
     const expiry = Date.now() + (ttlSeconds * 1000);
@@ -95,7 +94,7 @@ export class CacheService {
 
     // Store in redis with exact TTL
     await this.redis.set(key, JSON.stringify(payload), "EX", ttlSeconds);
-    
+
     return value;
   }
 
