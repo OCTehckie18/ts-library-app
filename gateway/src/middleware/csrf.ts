@@ -121,7 +121,7 @@ function ensureCSRFCookie(
 ): void {
   if (!req.cookies?.[CSRF_COOKIE_NAME]) {
     const token = generateCSRFToken();
-    res.cookie(CSRF_COOKIE_NAME, token, opts.cookieOptions);
+    res.cookie(CSRF_COOKIE_NAME, token, opts.cookieOptions as any);
   }
 }
 
@@ -129,7 +129,7 @@ function ensureCSRFCookie(
  * Endpoint to get a fresh CSRF token
  * Client should call this on app initialization
  */
-export function csrfTokenEndpoint(req: Request, res: Response): void {
+export function csrfTokenEndpoint(_req: Request, res: Response): void {
   const token = generateCSRFToken();
 
   res.cookie(CSRF_COOKIE_NAME, token, {

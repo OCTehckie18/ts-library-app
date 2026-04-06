@@ -124,7 +124,7 @@ export class CircuitBreaker {
       state: this.state,
       failures: this.failures,
       successes: this.successes,
-      lastFailureTime: this.lastFailureTime,
+      ...(this.lastFailureTime ? { lastFailureTime: this.lastFailureTime } : {}),
       totalRequests: this.totalRequests,
       totalFailures: this.totalFailures,
       totalSuccesses: this.totalSuccesses,

@@ -34,7 +34,7 @@ export function configureOAuth() {
           callbackURL: `${CALLBACK_URL_BASE}/auth/google/callback`,
           scope: ["profile", "email"],
         },
-        async (accessToken, refreshToken, profile, done) => {
+        async (_accessToken: string, _refreshToken: string, profile: any, done: any) => {
           try {
             const user = await handleOAuthLogin("google", profile);
             done(null, user);
@@ -56,7 +56,7 @@ export function configureOAuth() {
           callbackURL: `${CALLBACK_URL_BASE}/auth/github/callback`,
           scope: ["user:email"],
         },
-        async (accessToken, refreshToken, profile, done) => {
+        async (_accessToken: string, _refreshToken: string, profile: any, done: any) => {
           try {
             const user = await handleOAuthLogin("github", profile);
             done(null, user);

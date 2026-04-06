@@ -197,32 +197,30 @@ function createServiceProxy(
   const options: ProxyOptions = {
     target,
     changeOrigin: true,
-    pathRewrite,
-    on: {
-      proxyReq: (proxyReq, req) => {
-        // Forward authenticated user info
-        const authReq = req as AuthenticatedRequest;
-        if (authReq.user) {
-          proxyReq.setHeader("X-User-ID", authReq.user.userId);
-          proxyReq.setHeader("X-User-Email", authReq.user.email);
-          proxyReq.setHeader("X-User-Role", authReq.user.role);
-        }
-      },
-      proxyRes: (proxyRes, _req, _res) => {
-        // Log proxy responses
-        logger.debug({
-          message: "Proxy response",
-          statusCode: proxyRes.statusCode,
-          target,
-        });
-      },
-      error: (err, _req, res) => {
-        logger.error("Proxy error:", err);
-        (res as Response).status(503).json({
-          error: "Service unavailable",
-          message: "The requested service is temporarily unavailable",
-        });
-      },
+    ...(pathRewrite ? { pathRewrite } : {}),
+    onProxyReq: (proxyReq: any, req: any) => {
+      // Forward authenticated user info
+      const authReq = req as AuthenticatedRequest;
+      if (authReq.user) {
+        proxyReq.setHeader("X-User-ID", authReq.user.userId);
+        proxyReq.setHeader("X-User-Email", authReq.user.email);
+        proxyReq.setHeader("X-User-Role", authReq.user.role);
+      }
+    },
+    onProxyRes: (proxyRes: any, _req: any, _res: any) => {
+      // Log proxy responses
+      logger.debug({
+        message: "Proxy response",
+        statusCode: proxyRes.statusCode,
+        target,
+      });
+    },
+    onError: (err: any, _req: any, res: any) => {
+      logger.error("Proxy error:", err);
+      (res as Response).status(503).json({
+        error: "Service unavailable",
+        message: "The requested service is temporarily unavailable",
+      });
     },
   };
 

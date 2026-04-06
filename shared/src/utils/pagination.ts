@@ -25,7 +25,7 @@ export function parsePaginationParams(query: {
   return {
     page,
     limit,
-    sortBy: query.sortBy,
+    ...(query.sortBy ? { sortBy: query.sortBy } : {}),
     sortOrder,
   };
 }

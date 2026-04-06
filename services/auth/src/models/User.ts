@@ -64,9 +64,9 @@ const UserSchema = new Schema<IUserDocument>(
     toJSON: {
       virtuals: true,
       transform: (_, ret) => {
-        ret._id = ret._id.toString();
-        delete ret.__v;
-        delete ret.passwordHash; // Never expose password hash
+        ret._id = ret._id.toString() as any;
+        delete (ret as any).__v;
+        delete (ret as any).passwordHash; // Never expose password hash
         return ret;
       },
     },

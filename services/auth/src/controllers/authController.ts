@@ -13,7 +13,7 @@ export class AuthController {
    * Register a new user with email/password
    * POST /auth/register
    */
-  static async register(req: Request, res: Response) {
+  static async register(req: Request, res: Response): Promise<any> {
     try {
       const { email, password, firstName, lastName, role, department } =
         req.body;
@@ -89,7 +89,7 @@ export class AuthController {
    * Login with email/password
    * POST /auth/login
    */
-  static async login(req: Request, res: Response) {
+  static async login(req: Request, res: Response): Promise<any> {
     try {
       const { email, password } = req.body;
 
@@ -177,7 +177,7 @@ export class AuthController {
    * Refresh access token using refresh token
    * POST /auth/refresh
    */
-  static async refreshToken(req: Request, res: Response) {
+  static async refreshToken(req: Request, res: Response): Promise<any> {
     try {
       const { refreshToken } = req.body;
 
@@ -245,7 +245,7 @@ export class AuthController {
    * Get current user profile
    * GET /auth/me
    */
-  static async getCurrentUser(req: Request, res: Response) {
+  static async getCurrentUser(req: Request, res: Response): Promise<any> {
     try {
       // User ID is set by auth middleware
       const userId = (req as any).userId;
@@ -281,7 +281,7 @@ export class AuthController {
    * Logout (client should discard tokens)
    * POST /auth/logout
    */
-  static async logout(req: Request, res: Response) {
+  static async logout(_req: Request, res: Response): Promise<any> {
     // In a JWT system, logout is primarily client-side
     // Token blacklisting can be added here if needed (using Redis)
     res.json({

@@ -49,7 +49,7 @@ export function createRateLimiter(options: {
       ...baseConfig,
       store: new RedisStore({
         sendCommand: (...args: string[]) =>
-          redisClient!.call(...args) as Promise<unknown>,
+          redisClient!.call(args[0] as string, ...args.slice(1)) as any,
       }),
     });
   }

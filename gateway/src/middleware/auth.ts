@@ -40,7 +40,7 @@ function extractToken(req: Request): string | null {
  * Verifies token and attaches decoded payload to request
  */
 export function authenticate(
-  req: AuthenticatedRequest,
+  req: Request,
   res: Response,
   next: NextFunction,
 ): void {
@@ -66,7 +66,7 @@ export function authenticate(
       return;
     }
 
-    req.user = decoded;
+    (req as AuthenticatedRequest).user = decoded;
     next();
   } catch (error) {
     if (error instanceof jwt.TokenExpiredError) {
@@ -97,8 +97,8 @@ export function authenticate(
  * Useful for endpoints that work differently for auth/unauth users
  */
 export function optionalAuth(
-  req: AuthenticatedRequest,
-  res: Response,
+  req: Request,
+  _res: Response,
   next: NextFunction,
 ): void {
   const token = extractToken(req);
@@ -110,7 +110,7 @@ export function optionalAuth(
 
   try {
     const decoded = jwt.verify(token, JWT_SECRET) as JWTPayload;
-    req.user = decoded;
+    (req as AuthenticatedRequest).user = decoded;
   } catch {
     // Token invalid, but we continue without user
   }
@@ -124,11 +124,12 @@ export function optionalAuth(
  */
 export function authorize(...allowedRoles: UserRole[]) {
   return (
-    req: AuthenticatedRequest,
+    req: Request,
     res: Response,
     next: NextFunction,
   ): void => {
-    if (!req.user) {
+    const authReq = req as AuthenticatedRequest;
+    if (!authReq.user) {
       res.status(401).json({
         error: "Authentication required",
         message: "Please login first",
@@ -136,7 +137,8 @@ export function authorize(...allowedRoles: UserRole[]) {
       return;
     }
 
-    if (!allowedRoles.includes(req.user.role)) {
+    const userPayload = authReq.user as JWTPayload;
+    if (!allowedRoles.includes(userPayload.role)) {
       res.status(403).json({
         error: "Forbidden",
         message: "You do not have permission to access this resource",
@@ -156,11 +158,12 @@ export function requireOwnership(
   getResourceOwnerId: (req: Request) => string | Promise<string>,
 ) {
   return async (
-    req: AuthenticatedRequest,
+    req: Request,
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
-    if (!req.user) {
+    const authReq = req as AuthenticatedRequest;
+    if (!authReq.user) {
       res.status(401).json({
         error: "Authentication required",
         message: "Please login first",
@@ -171,7 +174,8 @@ export function requireOwnership(
     try {
       const ownerId = await getResourceOwnerId(req);
 
-      if (req.user.userId !== ownerId && req.user.role !== UserRole.ADMIN) {
+      const userPayload = authReq.user as JWTPayload;
+      if (userPayload.userId !== ownerId && userPayload.role !== UserRole.ADMIN) {
         res.status(403).json({
           error: "Forbidden",
           message: "You do not have permission to access this resource",
@@ -197,11 +201,11 @@ export function generateTokens(payload: Omit<JWTPayload, "iat" | "exp">): {
   refreshToken: string;
 } {
   const accessToken = jwt.sign(payload, JWT_SECRET, {
-    expiresIn: process.env.JWT_EXPIRES_IN ?? "1h",
+    expiresIn: (process.env.JWT_EXPIRES_IN ?? "1h") as any,
   });
 
   const refreshToken = jwt.sign({ ...payload, type: "refresh" }, JWT_SECRET, {
-    expiresIn: process.env.JWT_REFRESH_EXPIRES_IN ?? "7d",
+    expiresIn: (process.env.JWT_REFRESH_EXPIRES_IN ?? "7d") as any,
   });
 
   return { accessToken, refreshToken };
