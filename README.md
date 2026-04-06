@@ -26,12 +26,12 @@ This project serves as a practical demonstration of advanced software engineerin
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                        NGINX (Reverse Proxy)                     │
-│                    Load Balancer + mTLS termination              │
+│                        NGINX (Reverse Proxy)                    │
+│                    Load Balancer + mTLS termination             │
 └─────────────────────────────────────────────────────────────────┘
                                    │
 ┌─────────────────────────────────────────────────────────────────┐
-│                    API Gateway (Express)                         │
+│                    API Gateway (Express)                        │
 │   Rate Limiting │ Throttling │ JWT/OAuth │ CSRF │ Routing       │
 └─────────────────────────────────────────────────────────────────┘
                                    │
