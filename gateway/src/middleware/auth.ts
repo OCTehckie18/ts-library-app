@@ -123,11 +123,7 @@ export function optionalAuth(
  * Must be used after authenticate middleware
  */
 export function authorize(...allowedRoles: UserRole[]) {
-  return (
-    req: Request,
-    res: Response,
-    next: NextFunction,
-  ): void => {
+  return (req: Request, res: Response, next: NextFunction): void => {
     const authReq = req as AuthenticatedRequest;
     if (!authReq.user) {
       res.status(401).json({
@@ -175,7 +171,10 @@ export function requireOwnership(
       const ownerId = await getResourceOwnerId(req);
 
       const userPayload = authReq.user as JWTPayload;
-      if (userPayload.userId !== ownerId && userPayload.role !== UserRole.ADMIN) {
+      if (
+        userPayload.userId !== ownerId &&
+        userPayload.role !== UserRole.ADMIN
+      ) {
         res.status(403).json({
           error: "Forbidden",
           message: "You do not have permission to access this resource",
