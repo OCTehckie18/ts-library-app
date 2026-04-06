@@ -1,0 +1,34 @@
+{
+  "name": "edulibrary",
+  "version": "1.0.0",
+  "description": "MERN stack eLibrary demonstrating distributed systems concepts",
+  "private": true,
+  "workspaces": [
+    "gateway",
+    "services/*",
+    "client",
+    "shared"
+  ],
+  "scripts": {
+    "dev": "concurrently \"npm run dev:gateway\" \"npm run dev:auth\" \"npm run dev:core\" \"npm run dev:chat\" \"npm run dev:client\"",
+    "dev:gateway": "npm run dev --workspace=gateway",
+    "dev:auth": "npm run dev --workspace=services/auth",
+    "dev:core": "npm run dev --workspace=services/core",
+    "dev:chat": "npm run dev --workspace=services/chat",
+    "dev:client": "npm run dev --workspace=client",
+    "build": "npm run build --workspaces",
+    "lint": "eslint . --ext .ts,.tsx",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "concurrently": "^8.2.2",
+    "eslint": "^8.56.0",
+    "@typescript-eslint/eslint-plugin": "^6.19.0",
+    "@typescript-eslint/parser": "^6.19.0",
+    "typescript": "^5.3.3"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

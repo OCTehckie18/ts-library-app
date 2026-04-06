@@ -1,0 +1,21 @@
+{
+  "name": "@edulibrary/shared",
+  "version": "1.0.0",
+  "description": "Shared types, utilities, and proto files",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "proto:generate": "grpc_tools_node_protoc --plugin=protoc-gen-ts=./node_modules/.bin/protoc-gen-ts --ts_out=./src/generated --grpc_out=grpc_js:./src/generated -I ./proto ./proto/*.proto"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.9.13",
+    "@grpc/proto-loader": "^0.7.10"
+  },
+  "devDependencies": {
+    "typescript": "^5.3.3",
+    "grpc-tools": "^1.12.4",
+    "grpc_tools_node_protoc_ts": "^5.3.3"
+  }
+}
