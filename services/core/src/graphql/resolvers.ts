@@ -21,6 +21,8 @@ export const resolvers = {
         query.category = args.category;
       }
       
+      // Track if search is being used for score sorting
+      const isSearchQuery = !!args.search;
       if (args.search) {
         query.$text = { $search: args.search };
       }
@@ -29,8 +31,18 @@ export const resolvers = {
       const cacheKey = `books:${page}:${limit}:${args.category || 'all'}:${args.search || 'none'}`;
       
       return cacheService.fetchWithPER(cacheKey, 300, async () => {
+        // Use text score for search queries, otherwise sort by _id
+        const sortOption = isSearchQuery 
+          ? { score: { $meta: "textScore" as const } } 
+          : { _id: -1 as const };
+        
+        // Add score projection for search queries
+        const findQuery = isSearchQuery
+          ? Book.find(query, { score: { $meta: "textScore" } })
+          : Book.find(query);
+        
         const [items, total] = await Promise.all([
-          Book.find(query).sort({ _id: -1 }).skip(skip).limit(limit),
+          findQuery.sort(sortOption).skip(skip).limit(limit),
           Book.countDocuments(query)
         ]);
         
@@ -52,15 +64,44 @@ export const resolvers = {
       return Book.findById(id);
     },
 
-    myBorrows: async (_: any, __: any, context: Context) => {
+    myBorrows: async (_: any, args: { page?: number; limit?: number }, context: Context) => {
       if (!context.userId) throw new Error("Unauthorized");
-      return BorrowRecord.find({ userId: context.userId }).sort({ createdAt: -1 });
+      
+      const page = args.page || 1;
+      const limit = Math.min(args.limit || 20, 100); // Cap at 100
+      const skip = (page - 1) * limit;
+      
+      const [items, total] = await Promise.all([
+        BorrowRecord.find({ userId: context.userId })
+          .populate('bookId') // Fix N+1: batch load books
+          .sort({ createdAt: -1 })
+          .skip(skip)
+          .limit(limit),
+        BorrowRecord.countDocuments({ userId: context.userId })
+      ]);
+      
+      return {
+        data: items,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.ceil(total / limit),
+          hasNext: page * limit < total,
+          hasPrev: page > 1
+        }
+      };
     }
   },
 
   BorrowRecord: {
-    // Field resolver for book relationship
+    // Field resolver for book relationship - uses populated data or fetches if needed
     book: async (parent: any) => {
+      // If already populated by parent query, return it directly
+      if (parent.bookId && typeof parent.bookId === 'object') {
+        return parent.bookId;
+      }
+      // Fallback for single record queries
       return Book.findById(parent.bookId);
     }
   },

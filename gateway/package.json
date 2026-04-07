@@ -5,7 +5,7 @@
   "main": "./dist/index.js",
   "scripts": {
     "build": "tsc",
-    "dev": "tsx watch --env-file=../../.env src/index.ts",
+    "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
     "lint": "eslint src --ext .ts"
   },
@@ -16,12 +16,11 @@
     "compression": "^1.7.4",
     "http-proxy-middleware": "^2.0.6",
     "express-rate-limit": "^7.1.5",
-    "ioredis": "^5.3.2",
-    "rate-limit-redis": "^4.2.0",
     "jsonwebtoken": "^9.0.2",
     "cookie-parser": "^1.4.6",
     "uuid": "^9.0.0",
     "winston": "^3.11.0",
+    "dotenv": "^16.4.0",
     "@edulibrary/shared": "1.0.0"
   },
   "devDependencies": {

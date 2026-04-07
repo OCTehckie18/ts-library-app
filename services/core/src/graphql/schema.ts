@@ -36,6 +36,11 @@ export const typeDefs = `#graphql
     pagination: PaginationMeta!
   }
 
+  type PaginatedBorrows {
+    data: [BorrowRecord!]!
+    pagination: PaginationMeta!
+  }
+
   type Query {
     books(
       page: Int
@@ -46,7 +51,7 @@ export const typeDefs = `#graphql
     
     book(id: ID!): Book
     
-    myBorrows: [BorrowRecord!]!
+    myBorrows(page: Int, limit: Int): PaginatedBorrows!
   }
 
   type Mutation {

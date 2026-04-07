@@ -11,6 +11,12 @@
  * - Logging & monitoring
  */
 
+import { config } from "dotenv";
+import { join } from "path";
+
+// Load .env from project root (1 level up from gateway)
+config({ path: join(process.cwd(), "..", ".env") });
+
 import express, { Request, Response, NextFunction } from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -20,18 +26,13 @@ import {
   createProxyMiddleware,
   Options as ProxyOptions,
 } from "http-proxy-middleware";
-import { Redis } from "ioredis";
 import winston from "winston";
 
 import {
   createRateLimiter,
-  initializeRedisForRateLimiting,
   authRateLimiter,
 } from "./middleware/rateLimiter.js";
-import {
-  initializeRedisForThrottling,
-  createConcurrencyThrottler,
-} from "./middleware/throttler.js";
+import { createConcurrencyThrottler } from "./middleware/throttler.js";
 import { csrfProtection, csrfTokenEndpoint } from "./middleware/csrf.js";
 import {
   authenticate,
@@ -47,7 +48,6 @@ const CORE_SERVICE_URL =
   process.env.CORE_SERVICE_URL ?? "http://localhost:3002";
 const CHAT_SERVICE_URL =
   process.env.CHAT_SERVICE_URL ?? "http://localhost:3003";
-const REDIS_URL = process.env.REDIS_URL ?? "redis://localhost:6379";
 
 // Logger setup
 const logger = winston.createLogger({
@@ -68,27 +68,6 @@ const logger = winston.createLogger({
 
 // Initialize Express app
 const app = express();
-
-// Redis client for distributed features
-let redis: Redis | null = null;
-
-async function initializeRedis(): Promise<void> {
-  try {
-    redis = new Redis(REDIS_URL);
-
-    redis.on("connect", () => {
-      logger.info("Connected to Redis");
-      initializeRedisForRateLimiting(redis!);
-      initializeRedisForThrottling(redis!);
-    });
-
-    redis.on("error", (err) => {
-      logger.error("Redis error:", err);
-    });
-  } catch (error) {
-    logger.warn("Redis not available, using in-memory fallbacks");
-  }
-}
 
 // ============================================
 // MIDDLEWARE SETUP
@@ -126,9 +105,20 @@ app.use(
   }),
 );
 
-// Body parsing
-app.use(express.json({ limit: "10mb" }));
-app.use(express.urlencoded({ extended: true }));
+// Body parsing - IMPORTANT: Skip for proxied routes, proxy needs raw body stream
+app.use((req: Request, res: Response, next: NextFunction) => {
+  // Skip body parsing for proxied API routes - proxy needs raw body
+  if (req.path.startsWith("/api/") || req.path.startsWith("/graphql")) {
+    return next();
+  }
+  express.json({ limit: "10mb" })(req, res, next);
+});
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.path.startsWith("/api/") || req.path.startsWith("/graphql")) {
+    return next();
+  }
+  express.urlencoded({ extended: true })(req, res, next);
+});
 app.use(cookieParser());
 
 // Compression
@@ -136,9 +126,7 @@ app.use(compression());
 
 // Request logging
 app.use((req: Request, _res: Response, next: NextFunction) => {
-  logger.info({
-    method: req.method,
-    path: req.path,
+  logger.info(`${req.method} ${req.path}`, {
     ip: req.ip,
     userAgent: req.headers["user-agent"],
   });
@@ -177,7 +165,6 @@ app.get("/health", (_req: Request, res: Response) => {
     timestamp: new Date().toISOString(),
     services: {
       gateway: "up",
-      redis: redis?.status === "ready" ? "up" : "down",
     },
   });
 });
@@ -302,8 +289,6 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
 // ============================================
 
 async function start(): Promise<void> {
-  await initializeRedis();
-
   app.listen(PORT, () => {
     logger.info(`API Gateway running on port ${PORT}`);
     logger.info(`Environment: ${process.env.NODE_ENV ?? "development"}`);

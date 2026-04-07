@@ -149,22 +149,58 @@ export function csrfTokenEndpoint(_req: Request, res: Response): void {
 export function synchronizerTokenPattern() {
   const tokens = new Map<string, { token: string; createdAt: number }>();
   const TOKEN_TTL = 24 * 60 * 60 * 1000; // 24 hours
+  const MAX_TOKENS = 50000; // Prevent unbounded growth
 
-  // Cleanup old tokens periodically
-  setInterval(
-    () => {
-      const now = Date.now();
-      for (const [sessionId, data] of tokens) {
-        if (now - data.createdAt > TOKEN_TTL) {
-          tokens.delete(sessionId);
+  // Cleanup old tokens periodically with non-blocking iteration
+  function cleanupTokens(): void {
+    const now = Date.now();
+    const entries = Array.from(tokens.entries());
+    let index = 0;
+    
+    function processChunk(): void {
+      const chunkSize = 100;
+      const end = Math.min(index + chunkSize, entries.length);
+      
+      while (index < end) {
+        const entry = entries[index];
+        if (entry) {
+          const [sessionId, data] = entry;
+          if (now - data.createdAt > TOKEN_TTL) {
+            tokens.delete(sessionId);
+          }
         }
+        index++;
       }
-    },
-    60 * 60 * 1000,
-  ); // Every hour
+      
+      if (index < entries.length) {
+        setImmediate(processChunk);
+      }
+    }
+    
+    processChunk();
+  }
+  
+  setInterval(cleanupTokens, 60 * 60 * 1000); // Every hour
 
   return {
     generateToken(sessionId: string): string {
+      // Enforce max size to prevent memory leaks
+      if (tokens.size >= MAX_TOKENS) {
+        const now = Date.now();
+        // Evict expired tokens first
+        for (const [key, data] of tokens.entries()) {
+          if (now - data.createdAt > TOKEN_TTL) {
+            tokens.delete(key);
+            if (tokens.size < MAX_TOKENS) break;
+          }
+        }
+        // If still full, evict oldest
+        if (tokens.size >= MAX_TOKENS) {
+          const firstKey = tokens.keys().next().value;
+          if (firstKey) tokens.delete(firstKey);
+        }
+      }
+      
       const token = generateCSRFToken();
       tokens.set(sessionId, { token, createdAt: Date.now() });
       return token;

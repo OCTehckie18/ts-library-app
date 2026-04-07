@@ -10,6 +10,7 @@
     "shared"
   ],
   "scripts": {
+    "setup:grpc": "node create-dir.js",
     "dev": "concurrently \"npm run dev:gateway\" \"npm run dev:auth\" \"npm run dev:core\" \"npm run dev:chat\" \"npm run dev:client\"",
     "dev:gateway": "npm run dev --workspace=gateway",
     "dev:auth": "npm run dev --workspace=services/auth",

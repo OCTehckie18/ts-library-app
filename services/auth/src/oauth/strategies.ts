@@ -4,12 +4,22 @@ import { Strategy as GitHubStrategy } from "passport-github2";
 import { User, IUserDocument } from "../models/User.js";
 import { UserRole } from "@edulibrary/shared";
 
-const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
-const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || "";
-const GITHUB_CLIENT_ID = process.env.GITHUB_CLIENT_ID || "";
-const GITHUB_CLIENT_SECRET = process.env.GITHUB_CLIENT_SECRET || "";
-const CALLBACK_URL_BASE =
-  process.env.CALLBACK_URL_BASE || "http://localhost:3001";
+// Read OAuth config lazily to ensure dotenv has loaded
+function getGoogleClientId(): string {
+  return process.env.GOOGLE_CLIENT_ID || "";
+}
+function getGoogleClientSecret(): string {
+  return process.env.GOOGLE_CLIENT_SECRET || "";
+}
+function getGithubClientId(): string {
+  return process.env.GITHUB_CLIENT_ID || "";
+}
+function getGithubClientSecret(): string {
+  return process.env.GITHUB_CLIENT_SECRET || "";
+}
+function getCallbackUrlBase(): string {
+  return process.env.CALLBACK_URL_BASE || "http://localhost:3001";
+}
 
 interface OAuthProfile {
   id: string;
@@ -24,14 +34,20 @@ interface OAuthProfile {
  * Demonstrates: OAuth 2.0 authentication with Google and GitHub
  */
 export function configureOAuth() {
-  // Google OAuth Strategy
-  if (GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET) {
+  const googleClientId = getGoogleClientId();
+  const googleClientSecret = getGoogleClientSecret();
+  const githubClientId = getGithubClientId();
+  const githubClientSecret = getGithubClientSecret();
+  const callbackUrlBase = getCallbackUrlBase();
+
+  // Google OAuth Strategy (skip if not configured)
+  if (googleClientId && googleClientSecret && googleClientId !== "your-google-client-id") {
     passport.use(
       new GoogleStrategy(
         {
-          clientID: GOOGLE_CLIENT_ID,
-          clientSecret: GOOGLE_CLIENT_SECRET,
-          callbackURL: `${CALLBACK_URL_BASE}/auth/google/callback`,
+          clientID: googleClientId,
+          clientSecret: googleClientSecret,
+          callbackURL: `${callbackUrlBase}/auth/google/callback`,
           scope: ["profile", "email"],
         },
         async (
@@ -51,14 +67,14 @@ export function configureOAuth() {
     );
   }
 
-  // GitHub OAuth Strategy
-  if (GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET) {
+  // GitHub OAuth Strategy (skip if not configured)
+  if (githubClientId && githubClientSecret && githubClientId !== "your-github-client-id") {
     passport.use(
       new GitHubStrategy(
         {
-          clientID: GITHUB_CLIENT_ID,
-          clientSecret: GITHUB_CLIENT_SECRET,
-          callbackURL: `${CALLBACK_URL_BASE}/auth/github/callback`,
+          clientID: githubClientId,
+          clientSecret: githubClientSecret,
+          callbackURL: `${callbackUrlBase}/auth/github/callback`,
           scope: ["user:email"],
         },
         async (

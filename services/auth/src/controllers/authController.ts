@@ -8,6 +8,46 @@ import { UserRole } from "@edulibrary/shared";
  * Demonstrates: User registration, login, token refresh
  */
 
+// Simple in-memory user cache with TTL
+const userCache = new Map<string, { user: any; expiresAt: number }>();
+const USER_CACHE_TTL = 60000; // 60 seconds
+const MAX_CACHED_USERS = 1000;
+
+function getCachedUser(userId: string): any | null {
+  const cached = userCache.get(userId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.user;
+  }
+  if (cached) {
+    userCache.delete(userId); // Expired, clean up
+  }
+  return null;
+}
+
+function cacheUser(userId: string, user: any): void {
+  // Enforce max size
+  if (userCache.size >= MAX_CACHED_USERS) {
+    const now = Date.now();
+    // Evict expired entries first
+    for (const [key, data] of userCache.entries()) {
+      if (data.expiresAt <= now) {
+        userCache.delete(key);
+        if (userCache.size < MAX_CACHED_USERS) break;
+      }
+    }
+    // If still full, evict oldest
+    if (userCache.size >= MAX_CACHED_USERS) {
+      const firstKey = userCache.keys().next().value;
+      if (firstKey) userCache.delete(firstKey);
+    }
+  }
+  userCache.set(userId, { user, expiresAt: Date.now() + USER_CACHE_TTL });
+}
+
+function invalidateUserCache(userId: string): void {
+  userCache.delete(userId);
+}
+
 export class AuthController {
   /**
    * Register a new user with email/password
@@ -206,8 +246,13 @@ export class AuthController {
         });
       }
 
-      // Get user from database
-      const user = await User.findById(payload.userId);
+      // Get user from cache or database
+      let user = getCachedUser(payload.userId);
+      if (!user) {
+        user = await User.findById(payload.userId);
+        if (user) cacheUser(payload.userId, user);
+      }
+      
       if (!user || !user.isActive) {
         return res.status(401).json({
           success: false,
@@ -250,7 +295,13 @@ export class AuthController {
       // User ID is set by auth middleware
       const userId = (req as any).userId;
 
-      const user = await User.findById(userId);
+      // Try cache first
+      let user = getCachedUser(userId);
+      if (!user) {
+        user = await User.findById(userId);
+        if (user) cacheUser(userId, user);
+      }
+      
       if (!user) {
         return res.status(404).json({
           success: false,

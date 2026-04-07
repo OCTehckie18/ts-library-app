@@ -2,20 +2,11 @@
  * Rate Limiter Middleware
  * Demonstrates: Rate Limiting concept
  *
- * Uses token bucket algorithm with Redis backend for distributed rate limiting
+ * Uses token bucket algorithm with in-memory store for rate limiting
  */
 
 import rateLimit from "express-rate-limit";
-import RedisStore from "rate-limit-redis";
-import { Redis } from "ioredis";
 import { Request, Response, NextFunction } from "express";
-
-// Redis client for distributed rate limiting
-let redisClient: Redis | null = null;
-
-export function initializeRedisForRateLimiting(client: Redis): void {
-  redisClient = client;
-}
 
 /**
  * Standard rate limiter - applies to all routes
@@ -34,28 +25,14 @@ export function createRateLimiter(options: {
     keyGenerator = (req: Request) => req.ip ?? "unknown",
   } = options;
 
-  const baseConfig = {
+  return rateLimit({
     windowMs,
     max,
     message: { error: message, retryAfter: Math.ceil(windowMs / 1000) },
-    standardHeaders: true, // Return rate limit info in headers
-    legacyHeaders: false, // Disable X-RateLimit-* headers
+    standardHeaders: true,
+    legacyHeaders: false,
     keyGenerator,
-  };
-
-  // Use Redis store for distributed environments
-  if (redisClient) {
-    return rateLimit({
-      ...baseConfig,
-      store: new RedisStore({
-        sendCommand: (...args: string[]) =>
-          redisClient!.call(args[0] as string, ...args.slice(1)) as any,
-      }),
-    });
-  }
-
-  // Fallback to memory store for development
-  return rateLimit(baseConfig);
+  });
 }
 
 /**
@@ -64,7 +41,7 @@ export function createRateLimiter(options: {
  */
 export const authRateLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 5, // 5 attempts
+  max: 20, // 20 attempts (more lenient for development)
   message:
     "Too many authentication attempts, please try again after 15 minutes.",
 });
@@ -88,47 +65,81 @@ export function createUserAwareRateLimiter() {
 }
 
 /**
- * Sliding window rate limiter using Redis
+ * Sliding window rate limiter (in-memory)
  * More accurate than fixed window for bursty traffic
  */
+const slidingWindowStore = new Map<
+  string,
+  { timestamps: number[]; windowMs: number }
+>();
+
 export async function slidingWindowRateLimit(
   key: string,
   windowMs: number,
   maxRequests: number,
 ): Promise<{ allowed: boolean; remaining: number; resetAt: number }> {
-  if (!redisClient) {
-    return {
-      allowed: true,
-      remaining: maxRequests,
-      resetAt: Date.now() + windowMs,
-    };
-  }
-
   const now = Date.now();
   const windowStart = now - windowMs;
   const redisKey = `ratelimit:sliding:${key}`;
 
-  // Use Redis sorted set for sliding window
-  const multi = redisClient.multi();
+  let entry = slidingWindowStore.get(redisKey);
+  if (!entry) {
+    entry = { timestamps: [], windowMs };
+    slidingWindowStore.set(redisKey, entry);
+  }
 
   // Remove old entries outside the window
-  multi.zremrangebyscore(redisKey, 0, windowStart);
+  entry.timestamps = entry.timestamps.filter((t) => t > windowStart);
 
-  // Count current entries in window
-  multi.zcard(redisKey);
+  const count = entry.timestamps.length;
 
-  // Add current request
-  multi.zadd(redisKey, now, `${now}-${Math.random()}`);
-
-  // Set expiry
-  multi.expire(redisKey, Math.ceil(windowMs / 1000));
-
-  const results = await multi.exec();
-  const count = (results?.[1]?.[1] as number) ?? 0;
+  if (count < maxRequests) {
+    entry.timestamps.push(now);
+    return {
+      allowed: true,
+      remaining: maxRequests - count - 1,
+      resetAt: now + windowMs,
+    };
+  }
 
   return {
-    allowed: count < maxRequests,
-    remaining: Math.max(0, maxRequests - count - 1),
-    resetAt: now + windowMs,
+    allowed: false,
+    remaining: 0,
+    resetAt: (entry.timestamps[0] ?? now) + windowMs,
   };
 }
+
+// Cleanup old entries periodically with non-blocking iteration
+function cleanupSlidingWindowStore(): void {
+  const now = Date.now();
+  const entries = Array.from(slidingWindowStore.entries());
+  let index = 0;
+
+  function processChunk(): void {
+    const chunkSize = 100; // Process 100 entries per tick
+    const end = Math.min(index + chunkSize, entries.length);
+
+    while (index < end) {
+      const entry = entries[index];
+      if (entry) {
+        const [key, entryData] = entry;
+        entryData.timestamps = entryData.timestamps.filter(
+          (t) => t > now - entryData.windowMs,
+        );
+        if (entryData.timestamps.length === 0) {
+          slidingWindowStore.delete(key);
+        }
+      }
+      index++;
+    }
+
+    // Continue processing if more entries remain
+    if (index < entries.length) {
+      setImmediate(processChunk);
+    }
+  }
+
+  processChunk();
+}
+
+setInterval(cleanupSlidingWindowStore, 60000);

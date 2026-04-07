@@ -7,13 +7,6 @@
  */
 
 import { Request, Response, NextFunction } from "express";
-import { Redis } from "ioredis";
-
-let redisClient: Redis | null = null;
-
-export function initializeRedisForThrottling(client: Redis): void {
-  redisClient = client;
-}
 
 interface ThrottleOptions {
   maxConcurrent: number; // Max concurrent requests
@@ -29,7 +22,7 @@ const defaultOptions: ThrottleOptions = {
   timeout: 30000,
 };
 
-// In-memory tracking for non-distributed mode
+// In-memory tracking
 const activeRequests = new Map<string, number>();
 const requestQueues = new Map<string, Array<() => void>>();
 
@@ -76,71 +69,6 @@ export class TokenBucketThrottler {
   getAvailableTokens(): number {
     this.refill();
     return this.tokens;
-  }
-}
-
-/**
- * Distributed Token Bucket using Redis
- * Demonstrates throttling in a distributed system
- */
-export class DistributedTokenBucket {
-  constructor(
-    private readonly key: string,
-    private readonly bucketSize: number = 10,
-    private readonly refillRate: number = 1,
-    private readonly refillIntervalMs: number = 1000,
-  ) {}
-
-  async acquire(): Promise<boolean> {
-    if (!redisClient) {
-      // Fallback to allowing all requests
-      return true;
-    }
-
-    const script = `
-      local key = KEYS[1]
-      local bucket_size = tonumber(ARGV[1])
-      local refill_rate = tonumber(ARGV[2])
-      local refill_interval = tonumber(ARGV[3])
-      local now = tonumber(ARGV[4])
-      
-      local bucket = redis.call('HMGET', key, 'tokens', 'last_refill')
-      local tokens = tonumber(bucket[1]) or bucket_size
-      local last_refill = tonumber(bucket[2]) or now
-      
-      -- Refill tokens
-      local elapsed = now - last_refill
-      local tokens_to_add = math.floor(elapsed / refill_interval) * refill_rate
-      tokens = math.min(bucket_size, tokens + tokens_to_add)
-      
-      if tokens_to_add > 0 then
-        last_refill = now
-      end
-      
-      -- Try to consume token
-      if tokens > 0 then
-        tokens = tokens - 1
-        redis.call('HMSET', key, 'tokens', tokens, 'last_refill', last_refill)
-        redis.call('EXPIRE', key, 60)
-        return 1
-      end
-      
-      redis.call('HMSET', key, 'tokens', tokens, 'last_refill', last_refill)
-      redis.call('EXPIRE', key, 60)
-      return 0
-    `;
-
-    const result = await redisClient.eval(
-      script,
-      1,
-      this.key,
-      this.bucketSize,
-      this.refillRate,
-      this.refillIntervalMs,
-      Date.now(),
-    );
-
-    return result === 1;
   }
 }
 

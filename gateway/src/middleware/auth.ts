@@ -9,8 +9,12 @@ import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import { JWTPayload, UserRole } from "@edulibrary/shared";
 
-const JWT_SECRET =
-  process.env.JWT_SECRET ?? "development-secret-change-in-production";
+// Read JWT secret lazily to ensure dotenv has loaded
+function getJwtSecret(): string {
+  return (
+    process.env.JWT_ACCESS_SECRET ?? "development-secret-change-in-production"
+  );
+}
 
 export interface AuthenticatedRequest extends Request {
   user?: JWTPayload;
@@ -55,7 +59,7 @@ export function authenticate(
   }
 
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as JWTPayload;
+    const decoded = jwt.verify(token, getJwtSecret()) as JWTPayload;
 
     // Check if token is expired (jwt.verify does this, but we can add custom logic)
     if (decoded.exp && decoded.exp * 1000 < Date.now()) {
@@ -109,7 +113,7 @@ export function optionalAuth(
   }
 
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as JWTPayload;
+    const decoded = jwt.verify(token, getJwtSecret()) as JWTPayload;
     (req as AuthenticatedRequest).user = decoded;
   } catch {
     // Token invalid, but we continue without user
@@ -199,13 +203,17 @@ export function generateTokens(payload: Omit<JWTPayload, "iat" | "exp">): {
   accessToken: string;
   refreshToken: string;
 } {
-  const accessToken = jwt.sign(payload, JWT_SECRET, {
+  const accessToken = jwt.sign(payload, getJwtSecret(), {
     expiresIn: (process.env.JWT_EXPIRES_IN ?? "1h") as any,
   });
 
-  const refreshToken = jwt.sign({ ...payload, type: "refresh" }, JWT_SECRET, {
-    expiresIn: (process.env.JWT_REFRESH_EXPIRES_IN ?? "7d") as any,
-  });
+  const refreshToken = jwt.sign(
+    { ...payload, type: "refresh" },
+    getJwtSecret(),
+    {
+      expiresIn: (process.env.JWT_REFRESH_EXPIRES_IN ?? "7d") as any,
+    },
+  );
 
   return { accessToken, refreshToken };
 }
@@ -218,7 +226,7 @@ export function refreshTokens(refreshToken: string): {
   refreshToken: string;
 } | null {
   try {
-    const decoded = jwt.verify(refreshToken, JWT_SECRET) as JWTPayload & {
+    const decoded = jwt.verify(refreshToken, getJwtSecret()) as JWTPayload & {
       type?: string;
     };
 

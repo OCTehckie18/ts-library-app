@@ -1,9 +1,15 @@
 import jwt from "jsonwebtoken";
 import { JWTPayload, TokenPair, UserRole } from "@edulibrary/shared";
 
-const JWT_ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || "access-secret-dev";
-const JWT_REFRESH_SECRET =
-  process.env.JWT_REFRESH_SECRET || "refresh-secret-dev";
+// Read secrets lazily to ensure dotenv has loaded
+function getAccessSecret(): string {
+  return process.env.JWT_ACCESS_SECRET || "access-secret-dev";
+}
+
+function getRefreshSecret(): string {
+  return process.env.JWT_REFRESH_SECRET || "refresh-secret-dev";
+}
+
 const ACCESS_TOKEN_EXPIRY = "15m"; // 15 minutes
 const REFRESH_TOKEN_EXPIRY = "7d"; // 7 days
 
@@ -19,7 +25,7 @@ export class JWTService {
    * Demonstrates: JWT token-based authentication
    */
   static generateTokenPair(payload: TokenPayload): TokenPair {
-    const accessToken = jwt.sign(payload, JWT_ACCESS_SECRET, {
+    const accessToken = jwt.sign(payload, getAccessSecret(), {
       expiresIn: ACCESS_TOKEN_EXPIRY,
       issuer: "edulibrary-auth",
       audience: "edulibrary-services",
@@ -27,7 +33,7 @@ export class JWTService {
 
     const refreshToken = jwt.sign(
       { userId: payload.userId },
-      JWT_REFRESH_SECRET,
+      getRefreshSecret(),
       {
         expiresIn: REFRESH_TOKEN_EXPIRY,
         issuer: "edulibrary-auth",
@@ -43,7 +49,7 @@ export class JWTService {
    */
   static verifyAccessToken(token: string): JWTPayload {
     try {
-      const decoded = jwt.verify(token, JWT_ACCESS_SECRET, {
+      const decoded = jwt.verify(token, getAccessSecret(), {
         issuer: "edulibrary-auth",
         audience: "edulibrary-services",
       }) as JWTPayload;
@@ -63,7 +69,7 @@ export class JWTService {
    */
   static verifyRefreshToken(token: string): { userId: string } {
     try {
-      const decoded = jwt.verify(token, JWT_REFRESH_SECRET, {
+      const decoded = jwt.verify(token, getRefreshSecret(), {
         issuer: "edulibrary-auth",
         audience: "edulibrary-services",
       }) as { userId: string };
