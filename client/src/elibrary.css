@@ -1,0 +1,202 @@
+
+/* ============================================================
+   ELibrary — Extended feature styles
+   ============================================================ */
+
+/* ── Extra button variants ─────────────────────────────────── */
+.btn-success { background: var(--success); color: white; }
+.btn-success:hover { background: #059669; transform: translateY(-1px); }
+.btn-warning { background: var(--warning); color: #1a1a00; font-weight: 700; }
+.btn-warning:hover { background: #d97706; }
+
+/* ── Form helpers ──────────────────────────────────────────── */
+.form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+@media (max-width: 640px) { .form-row { grid-template-columns: 1fr; } }
+.form-textarea { resize: vertical; min-height: 80px; font-family: inherit; line-height: 1.6; }
+.form-range { width: 100%; accent-color: var(--accent-primary); margin: 0.5rem 0; }
+.range-labels { display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--text-muted); }
+
+/* ── Book ID badge ─────────────────────────────────────────── */
+.book-id-badge {
+  display: inline-flex; align-items: center; gap: 0.25rem;
+  padding: 0.15rem 0.55rem;
+  background: rgba(139, 92, 246, 0.15);
+  border: 1px solid rgba(139, 92, 246, 0.35);
+  border-radius: var(--radius-sm);
+  font-size: 0.7rem; font-weight: 700; color: var(--accent-primary);
+  font-family: 'Courier New', monospace; letter-spacing: 0.04em;
+}
+
+/* ── PDF Reader ────────────────────────────────────────────── */
+.pdf-reader { display: flex; flex-direction: column; height: 100vh; background: #111; overflow: hidden; }
+.pdf-toolbar {
+  display: flex; align-items: center; gap: 0.75rem;
+  padding: 0.75rem 1.25rem;
+  background: rgba(20, 20, 35, 0.98);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border-color);
+  flex-wrap: wrap; flex-shrink: 0; z-index: 10;
+}
+.pdf-toolbar-title {
+  display: flex; align-items: center; gap: 0.6rem; flex: 1; min-width: 0;
+  font-weight: 600; color: var(--text-primary); overflow: hidden;
+}
+.pdf-toolbar-title span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pdf-toolbar-controls { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.pdf-toolbar-btn {
+  display: inline-flex; align-items: center; gap: 0.35rem;
+  padding: 0.45rem 0.85rem;
+  background: var(--bg-input); border: 1px solid var(--border-color);
+  border-radius: var(--radius-md); color: var(--text-primary);
+  font-size: 0.8125rem; font-weight: 500; cursor: pointer;
+  transition: all var(--transition-fast); text-decoration: none;
+}
+.pdf-toolbar-btn:hover:not(:disabled) { background: var(--accent-light); border-color: var(--accent-primary); color: var(--accent-primary); }
+.pdf-toolbar-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.pdf-toolbar-btn.locked { color: var(--text-muted); border-style: dashed; }
+.pdf-toolbar-btn.download-active { background: rgba(16,185,129,0.15); border-color: var(--success); color: var(--success); }
+.pdf-page-info { font-size: 0.8125rem; color: var(--text-secondary); white-space: nowrap; padding: 0 0.25rem; }
+.pdf-canvas-container {
+  flex: 1; overflow: auto;
+  display: flex; justify-content: center; align-items: flex-start;
+  padding: 2rem 1rem; background: #1a1a1a;
+}
+.pdf-canvas { box-shadow: 0 8px 32px rgba(0,0,0,0.6); border-radius: 2px; max-width: 100%; }
+.pdf-reader-loading, .pdf-reader-error {
+  height: 100vh; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 1.5rem;
+  color: var(--text-secondary); background: #111;
+}
+.pdf-reader-error { color: var(--error); }
+
+/* ── Upload Page ───────────────────────────────────────────── */
+.upload-page { max-width: 900px; }
+.upload-layout { display: grid; grid-template-columns: 1fr 320px; gap: 2rem; align-items: start; }
+@media (max-width: 840px) { .upload-layout { grid-template-columns: 1fr; } }
+.upload-form { display: flex; flex-direction: column; gap: 0; }
+.pdf-drop-zone {
+  border: 2px dashed var(--border-color); border-radius: var(--radius-lg);
+  padding: 2.5rem 1.5rem; text-align: center; cursor: pointer;
+  transition: all var(--transition-normal); margin-bottom: 1.5rem;
+  display: flex; flex-direction: column; align-items: center; gap: 0.75rem;
+  background: var(--bg-secondary);
+}
+.pdf-drop-zone:hover, .pdf-drop-zone.drag-active { border-color: var(--accent-primary); background: var(--accent-light); }
+.pdf-drop-zone.has-file { border-color: var(--success); background: rgba(16,185,129,0.06); }
+.drop-zone-icon { font-size: 2.5rem; color: var(--text-muted); }
+.pdf-drop-zone.drag-active .drop-zone-icon { color: var(--accent-primary); }
+.drop-zone-text { font-weight: 600; color: var(--text-primary); font-size: 1rem; }
+.drop-zone-subtext { font-size: 0.8125rem; color: var(--text-muted); }
+.drop-zone-filename { font-weight: 600; color: var(--success); font-size: 0.95rem; }
+.drop-zone-size { font-size: 0.8rem; color: var(--text-muted); }
+.upload-info-panel {
+  background: var(--bg-card); border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg); padding: 1.5rem; position: sticky; top: 6rem;
+}
+.upload-info-panel h3 { font-size: 1rem; font-weight: 600; margin-bottom: 1rem; }
+.upload-steps { padding-left: 1.25rem; display: flex; flex-direction: column; gap: 0.75rem; color: var(--text-secondary); font-size: 0.875rem; }
+.upload-steps li { line-height: 1.6; }
+.upload-steps code { background: var(--bg-input); padding: 0.1rem 0.4rem; border-radius: var(--radius-sm); font-size: 0.8rem; color: var(--accent-primary); }
+.upload-info-tip { margin-top: 1.25rem; padding: 0.75rem 1rem; background: rgba(239,68,68,0.08); border: 1px solid rgba(239,68,68,0.2); border-radius: var(--radius-md); font-size: 0.8125rem; color: var(--text-secondary); display: flex; align-items: flex-start; gap: 0.5rem; }
+.upload-success { max-width: 480px; margin: 6rem auto; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 1.5rem; }
+.upload-success-icon { font-size: 4rem; }
+.upload-success h2 { font-size: 1.5rem; font-weight: 700; color: var(--text-primary); }
+.book-id-display { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-lg); padding: 1.5rem 2rem; width: 100%; }
+.book-id-display span { font-size: 0.8rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em; }
+.book-id-display code { display: block; font-size: 2rem; font-weight: 800; color: var(--accent-primary); font-family: 'Courier New', monospace; letter-spacing: 0.08em; margin: 0.5rem 0; }
+.book-id-display p { font-size: 0.8125rem; color: var(--text-secondary); }
+.upload-success-actions { display: flex; gap: 0.75rem; flex-wrap: wrap; justify-content: center; }
+
+/* ── Library Grid ──────────────────────────────────────────── */
+.library-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 1.5rem; margin-bottom: 2rem; }
+.library-card { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-lg); overflow: hidden; transition: all var(--transition-normal); display: flex; flex-direction: column; }
+.library-card:hover { border-color: var(--accent-primary); transform: translateY(-4px); box-shadow: 0 12px 30px rgba(139,92,246,0.15); }
+.library-card-cover { height: 150px; background: linear-gradient(135deg, #1e1e2f 0%, #2a1a4a 100%); display: flex; align-items: center; justify-content: center; position: relative; overflow: hidden; }
+.library-card-cover::before { content: ''; position: absolute; inset: 0; background: radial-gradient(ellipse at 30% 40%, rgba(139,92,246,0.2), transparent 60%); }
+.library-card-emoji { font-size: 3rem; position: relative; }
+.library-book-id { position: absolute; top: 0.5rem; right: 0.5rem; background: rgba(0,0,0,0.6); backdrop-filter: blur(4px); color: var(--accent-primary); font-size: 0.65rem; font-weight: 700; font-family: 'Courier New', monospace; padding: 0.2rem 0.5rem; border-radius: var(--radius-sm); border: 1px solid rgba(139,92,246,0.3); }
+.library-card-body { padding: 1rem; flex: 1; display: flex; flex-direction: column; gap: 0.35rem; }
+.library-card-title { font-size: 0.95rem; font-weight: 600; color: var(--text-primary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.library-card-author { font-size: 0.8125rem; color: var(--text-secondary); }
+.library-card-size { font-size: 0.75rem; color: var(--text-muted); margin-top: auto; padding-top: 0.5rem; }
+.library-card-actions { padding: 0.75rem 1rem; border-top: 1px solid var(--border-color); display: flex; gap: 0.5rem; }
+
+/* ── Borrow Countdown Ring ─────────────────────────────────── */
+.borrow-countdown { position: relative; width: 70px; height: 70px; flex-shrink: 0; }
+.countdown-text { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 0.625rem; font-weight: 700; text-align: center; line-height: 1.2; }
+
+/* ── Dashboard borrow cards ────────────────────────────────── */
+.dashboard-section { margin-bottom: 2.5rem; }
+.section-title { font-size: 1.1rem; font-weight: 600; color: var(--text-primary); margin-bottom: 1rem; }
+.borrow-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1rem; }
+.borrow-card { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-lg); padding: 1.25rem; display: flex; align-items: center; gap: 1.25rem; transition: all var(--transition-normal); }
+.borrow-card:hover { border-color: var(--accent-primary); box-shadow: var(--shadow-md); }
+.borrow-card.urgent { border-color: #ef4444; background: rgba(239,68,68,0.04); }
+.borrow-card-left { flex-shrink: 0; }
+.borrow-card-info { flex: 1; min-width: 0; }
+.borrow-title { font-size: 0.95rem; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.borrow-author { font-size: 0.8125rem; color: var(--text-secondary); margin: 0.15rem 0; }
+.borrow-due { font-size: 0.75rem; color: var(--text-muted); margin-top: 0.35rem; }
+.borrow-card-actions { display: flex; flex-direction: column; gap: 0.5rem; flex-shrink: 0; }
+.dashboard-header-actions { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; }
+
+/* ── Book Mention Card ─────────────────────────────────────── */
+.book-mention-card { display: flex; align-items: center; gap: 0.75rem; margin-top: 0.5rem; padding: 0.75rem 1rem; background: rgba(139,92,246,0.08); border: 1px solid rgba(139,92,246,0.25); border-radius: var(--radius-md); cursor: pointer; transition: all var(--transition-fast); }
+.book-mention-card:hover { background: rgba(139,92,246,0.15); border-color: var(--accent-primary); }
+.book-mention-icon { font-size: 1.5rem; flex-shrink: 0; }
+.book-mention-info { flex: 1; min-width: 0; }
+.book-mention-id { font-size: 0.65rem; font-weight: 700; color: var(--accent-primary); font-family: 'Courier New', monospace; letter-spacing: 0.06em; }
+.book-mention-title { font-size: 0.875rem; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.book-mention-author { font-size: 0.75rem; color: var(--text-muted); }
+.book-mention-action { display: flex; align-items: center; gap: 0.3rem; font-size: 0.75rem; font-weight: 600; color: var(--accent-primary); flex-shrink: 0; }
+.widget-book-mention { margin-top: 0.4rem; padding: 0.4rem 0.6rem; background: rgba(139,92,246,0.12); border-radius: var(--radius-sm); font-size: 0.75rem; color: var(--accent-primary); border: 1px solid rgba(139,92,246,0.2); }
+
+/* ── @mention dropdown ─────────────────────────────────────── */
+.chat-input-wrapper { position: relative; }
+.mention-dropdown { position: absolute; bottom: calc(100% + 0.5rem); left: 1.5rem; right: 1.5rem; background: var(--bg-card); border: 1px solid var(--accent-primary); border-radius: var(--radius-lg); overflow: hidden; box-shadow: 0 -8px 24px rgba(0,0,0,0.5); z-index: 50; animation: slideUp 0.15s ease; }
+@keyframes slideUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+.mention-option { display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem 1rem; cursor: pointer; transition: background var(--transition-fast); border-bottom: 1px solid var(--border-color); }
+.mention-option:last-child { border-bottom: none; }
+.mention-option:hover { background: var(--accent-light); }
+.mention-option-id { font-family: 'Courier New', monospace; font-size: 0.7rem; font-weight: 700; color: var(--accent-primary); background: rgba(139,92,246,0.1); padding: 0.15rem 0.4rem; border-radius: var(--radius-sm); flex-shrink: 0; }
+.mention-option-title { flex: 1; font-size: 0.875rem; color: var(--text-primary); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mention-option-author { font-size: 0.75rem; color: var(--text-muted); flex-shrink: 0; }
+
+/* ── Permissions Page ──────────────────────────────────────── */
+.permissions-list { display: flex; flex-direction: column; gap: 1rem; }
+.permission-card { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-lg); padding: 1.25rem 1.5rem; display: flex; align-items: center; gap: 1.5rem; flex-wrap: wrap; transition: all var(--transition-fast); }
+.permission-card:hover { border-color: var(--accent-primary); }
+.permission-card-book { display: flex; align-items: center; gap: 0.75rem; flex: 1; min-width: 180px; }
+.permission-book-title { font-weight: 600; color: var(--text-primary); }
+.permission-book-id { font-size: 0.75rem; color: var(--accent-primary); font-family: 'Courier New', monospace; }
+.permission-card-meta { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.8125rem; color: var(--text-muted); }
+.permission-card-meta code { color: var(--text-secondary); font-size: 0.75rem; }
+.permission-card-actions { display: flex; gap: 0.75rem; }
+
+/* ── PDF actions & borrow form on book detail ──────────────── */
+.pdf-actions { display: flex; gap: 0.75rem; flex-wrap: wrap; padding: 1rem; background: rgba(139,92,246,0.05); border: 1px solid rgba(139,92,246,0.15); border-radius: var(--radius-md); }
+.borrow-form { display: flex; flex-direction: column; gap: 0.75rem; padding: 1rem; background: var(--bg-secondary); border-radius: var(--radius-md); border: 1px solid var(--border-color); }
+
+/* ── Alerts ────────────────────────────────────────────────── */
+.alert { padding: 0.875rem 1rem; border-radius: var(--radius-md); font-size: 0.875rem; margin-bottom: 1rem; border: 1px solid transparent; }
+.alert-error   { background: rgba(239,68,68,0.1); border-color: rgba(239,68,68,0.3); color: #fca5a5; }
+.alert-success { background: rgba(16,185,129,0.1); border-color: rgba(16,185,129,0.3); color: #6ee7b7; }
+
+/* ── Misc ──────────────────────────────────────────────────── */
+.empty-state { text-align: center; padding: 4rem 2rem; color: var(--text-muted); }
+.empty-state h3 { font-size: 1.25rem; color: var(--text-secondary); margin-bottom: 0.5rem; }
+.back-link { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--text-secondary); text-decoration: none; font-size: 0.875rem; margin-bottom: 1.5rem; transition: color var(--transition-fast); }
+.back-link:hover { color: var(--accent-primary); }
+.badge { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.3rem 0.7rem; border-radius: var(--radius-sm); font-size: 0.8125rem; font-weight: 600; }
+.badge-success { background: rgba(16,185,129,0.15); color: var(--success); border: 1px solid rgba(16,185,129,0.3); }
+.user-dropdown-item { display: flex; align-items: center; gap: 0.5rem; padding: 0.6rem 0.9rem; text-decoration: none; color: var(--text-secondary); font-size: 0.875rem; transition: all var(--transition-fast); cursor: pointer; background: none; border: none; width: 100%; text-align: left; }
+.user-dropdown-item:hover { background: var(--bg-hover); color: var(--text-primary); }
+.user-dropdown-item.danger:hover { color: var(--error); }
+
+/* ── Responsive ────────────────────────────────────────────── */
+@media (max-width: 640px) {
+  .borrow-cards { grid-template-columns: 1fr; }
+  .library-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+  .pdf-toolbar { padding: 0.5rem 0.75rem; gap: 0.4rem; }
+  .pdf-toolbar-title { display: none; }
+}

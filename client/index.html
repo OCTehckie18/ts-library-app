@@ -18,6 +18,8 @@
   </head>
   <body>
     <div id="root"></div>
+    <!-- PDF.js CDN (global worker) — loaded before React so PDFReaderPage can use window.pdfjsLib -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

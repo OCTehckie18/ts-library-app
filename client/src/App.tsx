@@ -7,6 +7,7 @@ import {
   useRef,
   type ReactNode,
   type FormEvent,
+  type ChangeEvent,
 } from "react";
 import {
   BrowserRouter,
@@ -34,23 +35,9 @@ interface User {
   department?: string;
   createdAt: string;
 }
-
-interface AuthTokens {
-  accessToken: string;
-  refreshToken: string;
-}
-
-interface LoginCredentials {
-  email: string;
-  password: string;
-}
-
-interface RegisterData {
-  email: string;
-  password: string;
-  firstName: string;
-  lastName: string;
-}
+interface AuthTokens { accessToken: string; refreshToken: string }
+interface LoginCredentials { email: string; password: string }
+interface RegisterData { email: string; password: string; firstName: string; lastName: string; role?: string }
 
 interface Book {
   id: string;
@@ -58,22 +45,40 @@ interface Book {
   author: string;
   isbn: string;
   description?: string;
-  coverImage?: string;
   category: string;
   totalCopies: number;
   availableCopies: number;
-  publishedYear?: number;
-  publisher?: string;
+  // ELibrary fields
+  bookId?: string;
+  pdfUrl?: string;
+  uploadedBy?: string;
+  downloadAllowed?: boolean;
+  fileSize?: number;
+  pageCount?: number;
+  maxBorrowDays?: number;
 }
 
 interface Borrow {
   id: string;
   bookId: string;
   userId: string;
-  borrowedAt: string;
+  borrowDate: string;
   dueDate: string;
-  returnedAt?: string;
+  returnDate?: string;
+  status: string;
+  durationDays: number;
+  autoExpired: boolean;
+  msRemaining?: number;
   book?: Book;
+}
+
+interface BookMention {
+  bookId: string;
+  bookMongoId: string;
+  title: string;
+  author: string;
+  category: string;
+  pdfUrl?: string;
 }
 
 interface ChatMessage {
@@ -84,6 +89,7 @@ interface ChatMessage {
   content: string;
   timestamp: string;
   read: boolean;
+  bookMention?: BookMention;
 }
 
 interface ChatRoom {
@@ -92,6 +98,16 @@ interface ChatRoom {
   participants: string[];
   lastMessage?: ChatMessage;
   unreadCount: number;
+}
+
+interface DownloadRequest {
+  id: string;
+  bookId: string;
+  book?: Book;
+  requesterId: string;
+  uploaderId: string;
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  createdAt: string;
 }
 
 interface PaginatedResponse<T> {
@@ -111,7 +127,6 @@ class ApiClient {
   private baseUrl: string;
   private accessToken: string | null = null;
   private refreshToken: string | null = null;
-  private onTokenRefresh?: (tokens: AuthTokens) => void;
   private onAuthError?: () => void;
 
   constructor(baseUrl: string = API_URL) {
@@ -119,66 +134,43 @@ class ApiClient {
     this.loadTokens();
   }
 
-  private loadTokens(): void {
+  private loadTokens() {
     this.accessToken = localStorage.getItem("accessToken");
     this.refreshToken = localStorage.getItem("refreshToken");
   }
 
-  setTokens(tokens: AuthTokens): void {
+  setTokens(tokens: AuthTokens) {
     this.accessToken = tokens.accessToken;
     this.refreshToken = tokens.refreshToken;
     localStorage.setItem("accessToken", tokens.accessToken);
     localStorage.setItem("refreshToken", tokens.refreshToken);
   }
 
-  clearTokens(): void {
+  clearTokens() {
     this.accessToken = null;
     this.refreshToken = null;
     localStorage.removeItem("accessToken");
     localStorage.removeItem("refreshToken");
   }
 
-  getAccessToken(): string | null {
-    return this.accessToken;
-  }
+  getAccessToken() { return this.accessToken; }
+  setOnAuthError(cb: () => void) { this.onAuthError = cb; }
 
-  setOnTokenRefresh(callback: (tokens: AuthTokens) => void): void {
-    this.onTokenRefresh = callback;
-  }
-
-  setOnAuthError(callback: () => void): void {
-    this.onAuthError = callback;
-  }
-
-  private async request<T>(
-    endpoint: string,
-    options: RequestInit = {},
-  ): Promise<T> {
+  private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
     const url = `${this.baseUrl}${endpoint}`;
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       ...(options.headers as Record<string, string>),
     };
+    if (this.accessToken) headers["Authorization"] = `Bearer ${this.accessToken}`;
 
-    if (this.accessToken) {
-      headers["Authorization"] = `Bearer ${this.accessToken}`;
-    }
-
-    let response = await fetch(url, {
-      ...options,
-      headers,
-      credentials: "include",
-    });
+    let response = await fetch(url, { ...options, headers, credentials: "include" });
 
     if (response.status === 401 && this.refreshToken) {
       const refreshed = await this.tryRefreshToken();
       if (refreshed) {
         headers["Authorization"] = `Bearer ${this.accessToken}`;
-        response = await fetch(url, {
-          ...options,
-          headers,
-          credentials: "include",
-        });
+        response = await fetch(url, { ...options, headers, credentials: "include" });
       } else {
         this.clearTokens();
         this.onAuthError?.();
@@ -187,15 +179,9 @@ class ApiClient {
     }
 
     if (!response.ok) {
-      const errorData = await response.json().catch(() => ({
-        error: { message: response.statusText },
-      }));
-      // Handle API error format: { success: false, error: { code, message } }
-      const errorMessage =
-        errorData?.error?.message || errorData?.message || response.statusText;
-      throw new Error(errorMessage);
+      const errorData = await response.json().catch(() => ({ error: { message: response.statusText } }));
+      throw new Error(errorData?.error?.message || errorData?.message || response.statusText);
     }
-
     return response.json();
   }
 
@@ -207,215 +193,117 @@ class ApiClient {
         body: JSON.stringify({ refreshToken: this.refreshToken }),
         credentials: "include",
       });
-
       if (!response.ok) return false;
-
       const tokens: AuthTokens = await response.json();
       this.setTokens(tokens);
-      this.onTokenRefresh?.(tokens);
       return true;
-    } catch {
-      return false;
-    }
+    } catch { return false; }
   }
 
-  async register(
-    data: RegisterData,
-  ): Promise<{ user: User; tokens: AuthTokens }> {
-    const response = await this.request<{
-      success: boolean;
-      data: { user: User; tokens: AuthTokens };
-    }>("/api/auth/register", {
-      method: "POST",
-      body: JSON.stringify(data),
-    });
+  async register(data: RegisterData): Promise<{ user: User; tokens: AuthTokens }> {
+    const response = await this.request<{ success: boolean; data: { user: User; tokens: AuthTokens } }>("/api/auth/register", { method: "POST", body: JSON.stringify(data) });
     this.setTokens(response.data.tokens);
     return response.data;
   }
 
-  async login(
-    credentials: LoginCredentials,
-  ): Promise<{ user: User; tokens: AuthTokens }> {
-    const response = await this.request<{
-      success: boolean;
-      data: { user: User; tokens: AuthTokens };
-    }>("/api/auth/login", {
-      method: "POST",
-      body: JSON.stringify(credentials),
-    });
+  async login(credentials: LoginCredentials): Promise<{ user: User; tokens: AuthTokens }> {
+    const response = await this.request<{ success: boolean; data: { user: User; tokens: AuthTokens } }>("/api/auth/login", { method: "POST", body: JSON.stringify(credentials) });
     this.setTokens(response.data.tokens);
     return response.data;
   }
 
-  async logout(): Promise<void> {
-    this.clearTokens();
-  }
+  async logout() { this.clearTokens(); }
 
   async getMe(): Promise<User> {
-    const response = await this.request<{
-      success: boolean;
-      data: { user: User };
-    }>("/api/auth/me");
+    const response = await this.request<{ success: boolean; data: { user: any } }>("/api/auth/me");
     const user = response.data.user;
-    return {
-      id: (user as any)._id,
-      email: user.email,
-      firstName: user.firstName,
-      lastName: user.lastName,
-      role: user.role,
-      department: user.department,
-      createdAt: new Date().toISOString(),
-    };
+    return { id: user._id, email: user.email, firstName: user.firstName, lastName: user.lastName, role: user.role, department: user.department, createdAt: new Date().toISOString() };
   }
 
-  private async graphql<T>(
-    query: string,
-    variables?: Record<string, unknown>,
-  ): Promise<T> {
-    const result = await this.request<{
-      data: T;
-      errors?: Array<{ message: string }>;
-    }>("/graphql", {
-      method: "POST",
-      body: JSON.stringify({ query, variables }),
-    });
-
-    if (result.errors && result.errors.length > 0) {
-      throw new Error(result.errors[0].message);
-    }
-
+  private async graphql<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
+    const result = await this.request<{ data: T; errors?: Array<{ message: string }> }>("/graphql", { method: "POST", body: JSON.stringify({ query, variables }) });
+    if (result.errors?.length) throw new Error(result.errors[0].message);
     return result.data;
   }
 
-  async getBooks(params?: {
-    page?: number;
-    pageSize?: number;
-    search?: string;
-    category?: string;
-  }): Promise<PaginatedResponse<Book>> {
+  async getBooks(params?: { page?: number; pageSize?: number; search?: string; category?: string }): Promise<PaginatedResponse<Book>> {
     const { page = 1, pageSize = 12, search, category } = params || {};
-
-    const query = `
-      query GetBooks($page: Int, $pageSize: Int, $search: String, $category: String) {
-        books(page: $page, pageSize: $pageSize, search: $search, category: $category) {
-          items {
-            id
-            title
-            author
-            isbn
-            description
-            coverImage
-            category
-            totalCopies
-            availableCopies
-            publishedYear
-            publisher
-          }
-          total
-          page
-          pageSize
-          totalPages
-        }
-      }
-    `;
-
-    const result = await this.graphql<{ books: PaginatedResponse<Book> }>(
-      query,
-      {
-        page,
-        pageSize,
-        search: search || null,
-        category: category || null,
-      },
-    );
-
-    return result.books;
+    const query = `query GetBooks($page:Int,$limit:Int,$search:String,$category:String){books(page:$page,limit:$limit,search:$search,category:$category){data{id title author isbn description category totalCopies availableCopies bookId pdfUrl uploadedBy downloadAllowed fileSize maxBorrowDays}pagination{page limit total totalPages hasNext hasPrev}}}`;
+    const result = await this.graphql<{ books: { data: Book[]; pagination: any } }>(query, { page, limit: pageSize, search: search || null, category: category || null });
+    return { items: result.books.data, total: result.books.pagination.total, page: result.books.pagination.page, pageSize: result.books.pagination.limit, totalPages: result.books.pagination.totalPages };
   }
 
   async getBook(id: string): Promise<Book> {
-    const query = `
-      query GetBook($id: ID!) {
-        book(id: $id) {
-          id
-          title
-          author
-          isbn
-          description
-          coverImage
-          category
-          totalCopies
-          availableCopies
-          publishedYear
-          publisher
-        }
-      }
-    `;
-
+    const query = `query GetBook($id:ID!){book(id:$id){id title author isbn description category totalCopies availableCopies bookId pdfUrl uploadedBy downloadAllowed fileSize pageCount maxBorrowDays}}`;
     const result = await this.graphql<{ book: Book }>(query, { id });
     return result.book;
   }
 
-  async getMyBorrows(): Promise<Borrow[]> {
-    const query = `
-      query GetMyBorrows {
-        myBorrows {
-          id
-          bookId
-          userId
-          borrowedAt
-          dueDate
-          returnedAt
-          book {
-            id
-            title
-            author
-            coverImage
-          }
-        }
-      }
-    `;
-
-    const result = await this.graphql<{ myBorrows: Borrow[] }>(query);
-    return result.myBorrows;
+  async getBookByBookId(bookId: string): Promise<Book | null> {
+    const query = `query GetBookByBookId($bookId:String!){bookByBookId(bookId:$bookId){id title author isbn description category totalCopies availableCopies bookId pdfUrl uploadedBy downloadAllowed fileSize pageCount maxBorrowDays}}`;
+    const result = await this.graphql<{ bookByBookId: Book | null }>(query, { bookId });
+    return result.bookByBookId;
   }
 
-  async borrowBook(bookId: string): Promise<Borrow> {
-    const mutation = `
-      mutation BorrowBook($bookId: ID!) {
-        borrowBook(bookId: $bookId) {
-          id
-          bookId
-          userId
-          borrowedAt
-          dueDate
-        }
-      }
-    `;
+  async getMyActiveBorrows(): Promise<Borrow[]> {
+    const query = `query{myActiveBorrows{id bookId userId borrowDate dueDate returnDate status durationDays autoExpired msRemaining book{id title author bookId pdfUrl category}}}`;
+    const result = await this.graphql<{ myActiveBorrows: Borrow[] }>(query);
+    return result.myActiveBorrows;
+  }
 
-    const result = await this.graphql<{ borrowBook: Borrow }>(mutation, {
-      bookId,
-    });
+  async getMyBorrows(): Promise<Borrow[]> {
+    const query = `query{myBorrows{data{id bookId userId borrowDate dueDate returnDate status durationDays autoExpired msRemaining book{id title author bookId pdfUrl category}}pagination{total}}}`;
+    const result = await this.graphql<{ myBorrows: { data: Borrow[] } }>(query);
+    return result.myBorrows.data;
+  }
+
+  async borrowBook(bookId: string, durationDays: number): Promise<Borrow> {
+    const mutation = `mutation BorrowBook($bookId:ID!,$durationDays:Int!){borrowBook(bookId:$bookId,durationDays:$durationDays){id bookId userId borrowDate dueDate status durationDays autoExpired msRemaining}}`;
+    const result = await this.graphql<{ borrowBook: Borrow }>(mutation, { bookId, durationDays });
     return result.borrowBook;
   }
 
   async returnBook(borrowId: string): Promise<Borrow> {
-    const mutation = `
-      mutation ReturnBook($borrowId: ID!) {
-        returnBook(borrowId: $borrowId) {
-          id
-          bookId
-          userId
-          borrowedAt
-          dueDate
-          returnedAt
-        }
-      }
-    `;
-
-    const result = await this.graphql<{ returnBook: Borrow }>(mutation, {
-      borrowId,
-    });
+    const mutation = `mutation ReturnBook($borrowId:ID!){returnBook(borrowId:$borrowId){id bookId userId borrowDate dueDate returnDate status}}`;
+    const result = await this.graphql<{ returnBook: Borrow }>(mutation, { borrowId });
     return result.returnBook;
+  }
+
+  async requestDownload(bookId: string): Promise<DownloadRequest> {
+    const mutation = `mutation RequestDownload($bookId:ID!){requestDownload(bookId:$bookId){id bookId requesterId uploaderId status createdAt book{id title author bookId}}}`;
+    const result = await this.graphql<{ requestDownload: DownloadRequest }>(mutation, { bookId });
+    return result.requestDownload;
+  }
+
+  async respondDownload(requestId: string, approve: boolean): Promise<DownloadRequest> {
+    const mutation = `mutation RespondDownload($requestId:ID!,$approve:Boolean!){respondDownload(requestId:$requestId,approve:$approve){id status respondedAt}}`;
+    const result = await this.graphql<{ respondDownload: DownloadRequest }>(mutation, { requestId, approve });
+    return result.respondDownload;
+  }
+
+  async getPendingDownloadRequests(): Promise<DownloadRequest[]> {
+    const query = `query{pendingDownloadRequests{id bookId requesterId uploaderId status createdAt book{id title author bookId}}}`;
+    const result = await this.graphql<{ pendingDownloadRequests: DownloadRequest[] }>(query);
+    return result.pendingDownloadRequests;
+  }
+
+  async setDownloadPermission(bookId: string, allowed: boolean): Promise<Book> {
+    const mutation = `mutation SetDownloadPermission($bookId:ID!,$allowed:Boolean!){setDownloadPermission(bookId:$bookId,allowed:$allowed){id downloadAllowed}}`;
+    const result = await this.graphql<{ setDownloadPermission: Book }>(mutation, { bookId, allowed });
+    return result.setDownloadPermission;
+  }
+
+  async uploadPDF(formData: FormData): Promise<{ book: Book; bookId: string; pdfUrl: string }> {
+    const url = `${this.baseUrl}/api/upload`;
+    const headers: Record<string, string> = {};
+    if (this.accessToken) headers["Authorization"] = `Bearer ${this.accessToken}`;
+    const response = await fetch(url, { method: "POST", headers, body: formData, credentials: "include" });
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({}));
+      throw new Error(err?.error || "Upload failed");
+    }
+    const data = await response.json();
+    return data.data;
   }
 }
 
@@ -439,78 +327,45 @@ function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
+  const normaliseUser = (u: any): User => ({
+    id: u._id || u.id,
+    email: u.email,
+    firstName: u.firstName,
+    lastName: u.lastName,
+    role: u.role,
+    department: u.department,
+    createdAt: new Date().toISOString(),
+  });
+
   useEffect(() => {
     const token = apiClient.getAccessToken();
     if (token) {
-      apiClient
-        .getMe()
-        .then(setUser)
-        .catch(() => {
-          apiClient.clearTokens();
-        })
-        .finally(() => setIsLoading(false));
-    } else {
-      setIsLoading(false);
-    }
-
-    apiClient.setOnAuthError(() => {
-      setUser(null);
-    });
+      apiClient.getMe().then(setUser).catch(() => apiClient.clearTokens()).finally(() => setIsLoading(false));
+    } else { setIsLoading(false); }
+    apiClient.setOnAuthError(() => setUser(null));
   }, []);
 
   const login = async (credentials: LoginCredentials) => {
     const { user } = await apiClient.login(credentials);
-    setUser({
-      id: (user as any)._id,
-      email: user.email,
-      firstName: user.firstName,
-      lastName: user.lastName,
-      role: user.role,
-      department: user.department,
-      createdAt: new Date().toISOString(),
-    });
+    setUser(normaliseUser(user));
   };
-
   const register = async (data: RegisterData) => {
     const { user } = await apiClient.register(data);
-    setUser({
-      id: (user as any)._id,
-      email: user.email,
-      firstName: user.firstName,
-      lastName: user.lastName,
-      role: user.role,
-      department: user.department,
-      createdAt: new Date().toISOString(),
-    });
+    setUser(normaliseUser(user));
   };
-
-  const logout = () => {
-    apiClient.logout();
-    setUser(null);
-  };
+  const logout = () => { apiClient.logout(); setUser(null); };
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        isAuthenticated: !!user,
-        isLoading,
-        login,
-        register,
-        logout,
-      }}
-    >
+    <AuthContext.Provider value={{ user, isAuthenticated: !!user, isLoading, login, register, logout }}>
       {children}
     </AuthContext.Provider>
   );
 }
 
 function useAuth() {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error("useAuth must be used within AuthProvider");
-  }
-  return context;
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error("useAuth must be used within AuthProvider");
+  return ctx;
 }
 
 // ============================================================================
@@ -524,12 +379,7 @@ function useSocket() {
 
   const connect = useCallback((token: string) => {
     if (socketRef.current?.connected) return;
-
-    socketRef.current = io(WS_URL, {
-      auth: { token },
-      transports: ["websocket", "polling"],
-    });
-
+    socketRef.current = io(WS_URL, { auth: { token }, transports: ["websocket", "polling"] });
     socketRef.current.on("connect", () => setIsConnected(true));
     socketRef.current.on("disconnect", () => setIsConnected(false));
   }, []);
@@ -540,421 +390,374 @@ function useSocket() {
     setIsConnected(false);
   }, []);
 
-  const emit = useCallback((event: string, data?: unknown) => {
-    socketRef.current?.emit(event, data);
+  const emit = useCallback((event: string, data?: unknown) => { socketRef.current?.emit(event, data); }, []);
+  const on = useCallback((event: string, handler: (...args: unknown[]) => void) => {
+    socketRef.current?.on(event, handler);
+    return () => { socketRef.current?.off(event, handler); };
   }, []);
 
-  const on = useCallback(
-    (event: string, handler: (...args: unknown[]) => void) => {
-      socketRef.current?.on(event, handler);
-      return () => {
-        socketRef.current?.off(event, handler);
-      };
-    },
-    [],
-  );
-
-  useEffect(() => {
-    return () => {
-      socketRef.current?.disconnect();
-    };
-  }, []);
-
-  return {
-    socket: socketRef.current,
-    isConnected,
-    connect,
-    disconnect,
-    emit,
-    on,
-  };
+  useEffect(() => () => { socketRef.current?.disconnect(); }, []);
+  return { socket: socketRef.current, isConnected, connect, disconnect, emit, on };
 }
 
 // ============================================================================
-// Components
-// ============================================================================
-
 // Icons
-const BookIcon = () => (
-  <svg
-    width="24"
-    height="24"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-    <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-  </svg>
-);
+// ============================================================================
+const BookIcon = () => (<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></svg>);
+const ChatIcon = () => (<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>);
+const SearchIcon = () => (<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8" /><path d="m21 21-4.35-4.35" /></svg>);
+const ArrowLeftIcon = () => (<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6" /></svg>);
+const SendIcon = () => (<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" /></svg>);
+const LogoutIcon = () => (<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" x2="9" y1="12" y2="12" /></svg>);
+const DashboardIcon = () => (<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" /><rect x="14" y="14" width="7" height="7" /><rect x="3" y="14" width="7" height="7" /></svg>);
+const UploadIcon = () => (<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="16 16 12 12 8 16" /><line x1="12" y1="12" x2="12" y2="21" /><path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3" /></svg>);
+const EyeIcon = () => (<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" /></svg>);
+const DownloadIcon = () => (<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="8 17 12 21 16 17" /><line x1="12" y1="12" x2="12" y2="21" /><path d="M20.88 18.09A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.29" /></svg>);
+const ClockIcon = () => (<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></svg>);
+const MinimizeIcon = () => (<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="5" y1="12" x2="19" y2="12" /></svg>);
+const CloseIcon = () => (<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>);
+const TrendingUpIcon = () => (<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18" /><polyline points="17 6 23 6 23 12" /></svg>);
+const LockIcon = () => (<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></svg>);
 
-const ChatIcon = () => (
-  <svg
-    width="20"
-    height="20"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-  </svg>
-);
+// ============================================================================
+// Countdown Timer Component
+// ============================================================================
+function BorrowCountdown({ msRemaining, durationDays }: { msRemaining: number; durationDays: number }) {
+  const [ms, setMs] = useState(msRemaining);
 
-const SearchIcon = () => (
-  <svg
-    width="20"
-    height="20"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <circle cx="11" cy="11" r="8" />
-    <path d="m21 21-4.35-4.35" />
-  </svg>
-);
+  useEffect(() => {
+    setMs(msRemaining);
+    const id = setInterval(() => setMs((prev) => Math.max(0, prev - 1000)), 1000);
+    return () => clearInterval(id);
+  }, [msRemaining]);
 
-const ArrowLeftIcon = () => (
-  <svg
-    width="16"
-    height="16"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <path d="m15 18-6-6 6-6" />
-  </svg>
-);
+  const totalMs = durationDays * 24 * 60 * 60 * 1000;
+  const pctLeft = Math.max(0, ms / totalMs);
+  const radius = 28;
+  const circ = 2 * Math.PI * radius;
+  const dash = circ * pctLeft;
 
-const SendIcon = () => (
-  <svg
-    width="20"
-    height="20"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <path d="m22 2-7 20-4-9-9-4Z" />
-    <path d="M22 2 11 13" />
-  </svg>
-);
+  const days = Math.floor(ms / 86400000);
+  const hours = Math.floor((ms % 86400000) / 3600000);
+  const mins = Math.floor((ms % 3600000) / 60000);
 
-const LogoutIcon = () => (
-  <svg
-    width="18"
-    height="18"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-    <polyline points="16 17 21 12 16 7" />
-    <line x1="21" x2="9" y1="12" y2="12" />
-  </svg>
-);
-
-// Layout Component
-function Layout({ children }: { children: ReactNode }) {
-  const { user, logout } = useAuth();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const [showDropdown, setShowDropdown] = useState(false);
-
-  const handleLogout = () => {
-    logout();
-    navigate("/login");
-  };
-
-  const getInitials = (firstName: string, lastName: string) => {
-    return `${firstName.charAt(0)}${lastName.charAt(0)}`.toUpperCase();
-  };
+  const isUrgent = days < 1;
+  const color = isUrgent ? "#ef4444" : days < 3 ? "#f59e0b" : "#10b981";
 
   return (
-    <div className="app-layout">
-      <nav className="navbar">
-        <div className="navbar-content">
-          <Link to="/dashboard" className="navbar-brand">
-            <BookIcon />
-            EduLibrary
-          </Link>
-          <div className="navbar-links">
-            <Link
-              to="/dashboard"
-              className={`nav-link ${location.pathname === "/dashboard" ? "active" : ""}`}
-            >
-              <DashboardIcon /> Dashboard
-            </Link>
-            <Link
-              to="/books"
-              className={`nav-link ${location.pathname.startsWith("/book") ? "active" : ""}`}
-            >
-              <BookIcon /> Books
-            </Link>
-            <Link
-              to="/chat"
-              className={`nav-link ${location.pathname === "/chat" ? "active" : ""}`}
-            >
-              <ChatIcon /> Chat
-            </Link>
-            {user && (
-              <div className="user-menu">
-                <div
-                  className="user-menu-trigger"
-                  onClick={() => setShowDropdown(!showDropdown)}
-                >
-                  <div className="user-avatar">
-                    {getInitials(user.firstName, user.lastName)}
-                  </div>
-                  <div className="user-info">
-                    <div className="user-name">
-                      {user.firstName} {user.lastName}
-                    </div>
-                    <div className="user-role">{user.role}</div>
-                  </div>
-                </div>
-                {showDropdown && (
-                  <div className="user-dropdown">
-                    <button
-                      className="user-dropdown-item danger"
-                      onClick={handleLogout}
-                    >
-                      <LogoutIcon /> Logout
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      </nav>
-      <main className="main-content">{children}</main>
-      <footer className="footer">
-        <p>© 2024 EduLibrary. Built for students and teachers.</p>
-      </footer>
-      {/* Floating Chat Widget - visible on all pages */}
-      <FloatingChatWidget />
+    <div className="borrow-countdown">
+      <svg width="70" height="70" viewBox="0 0 70 70">
+        <circle cx="35" cy="35" r={radius} fill="none" stroke="var(--bg-secondary)" strokeWidth="5" />
+        <circle
+          cx="35" cy="35" r={radius}
+          fill="none"
+          stroke={color}
+          strokeWidth="5"
+          strokeDasharray={`${dash} ${circ}`}
+          strokeLinecap="round"
+          transform="rotate(-90 35 35)"
+          style={{ transition: "stroke-dasharray 1s linear" }}
+        />
+      </svg>
+      <div className="countdown-text" style={{ color }}>
+        {ms === 0 ? "Expired" : days > 0 ? `${days}d ${hours}h` : `${hours}h ${mins}m`}
+      </div>
     </div>
   );
 }
 
-// Protected Route
-function ProtectedRoute({ children }: { children: ReactNode }) {
-  const { isAuthenticated, isLoading } = useAuth();
+// ============================================================================
+// Book Mention Card (in Chat)
+// ============================================================================
+function BookMentionCard({ mention }: { mention: BookMention }) {
+  const navigate = useNavigate();
+  return (
+    <div className="book-mention-card" onClick={() => mention.bookMongoId && navigate(`/library/${mention.bookMongoId}/read`)}>
+      <div className="book-mention-icon">📖</div>
+      <div className="book-mention-info">
+        <div className="book-mention-id">{mention.bookId}</div>
+        <div className="book-mention-title">{mention.title}</div>
+        <div className="book-mention-author">by {mention.author} · {mention.category}</div>
+      </div>
+      <div className="book-mention-action">
+        <EyeIcon /> Read
+      </div>
+    </div>
+  );
+}
 
-  if (isLoading) {
+// ============================================================================
+// PDF Viewer Page
+// ============================================================================
+function PDFReaderPage() {
+  const { bookId } = useParams<{ bookId: string }>();
+  const navigate = useNavigate();
+  const [book, setBook] = useState<Book | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [numPages, setNumPages] = useState<number | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [scale, setScale] = useState(1.3);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const pdfDocRef = useRef<any>(null);
+  const renderTaskRef = useRef<any>(null);
+
+  useEffect(() => {
+    if (!bookId) return;
+    apiClient.getBook(bookId).then(setBook).catch(() => setError("Book not found")).finally(() => setLoading(false));
+  }, [bookId]);
+
+  useEffect(() => {
+    if (!book?.pdfUrl) return;
+    // CDN-hosted PDF.js worker
+    const pdfjsLib = (window as any).pdfjsLib;
+    if (!pdfjsLib) {
+      setError("PDF.js is not loaded. Check your internet connection.");
+      return;
+    }
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+    const pdfUrl = book.pdfUrl.startsWith("http") ? book.pdfUrl : `${API_URL}${book.pdfUrl}`;
+
+    pdfjsLib.getDocument({ url: pdfUrl, withCredentials: false })
+      .promise.then((doc: any) => {
+        pdfDocRef.current = doc;
+        setNumPages(doc.numPages);
+        renderPage(doc, currentPage);
+      })
+      .catch(() => setError("Failed to load PDF. The file may be missing."));
+  }, [book]);
+
+  useEffect(() => {
+    if (pdfDocRef.current) renderPage(pdfDocRef.current, currentPage);
+  }, [currentPage, scale]);
+
+  async function renderPage(doc: any, pageNum: number) {
+    if (renderTaskRef.current) {
+      renderTaskRef.current.cancel();
+    }
+    const page = await doc.getPage(pageNum);
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const viewport = page.getViewport({ scale });
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    const ctx = canvas.getContext("2d");
+    renderTaskRef.current = page.render({ canvasContext: ctx!, viewport });
+    await renderTaskRef.current.promise;
+  }
+
+  if (loading) return <div className="pdf-reader-loading"><div className="loading-spinner" /><p>Loading PDF…</p></div>;
+  if (error || !book) return (
+    <div className="pdf-reader-error">
+      <p>❌ {error || "Book not found"}</p>
+      <button className="btn btn-primary" onClick={() => navigate(-1)}>Go Back</button>
+    </div>
+  );
+  if (!book.pdfUrl) return (
+    <div className="pdf-reader-error">
+      <p>📄 No PDF uploaded for this book yet.</p>
+      <button className="btn btn-primary" onClick={() => navigate(-1)}>Go Back</button>
+    </div>
+  );
+
+  return (
+    <div className="pdf-reader">
+      {/* Toolbar */}
+      <div className="pdf-toolbar">
+        <button className="pdf-toolbar-btn" onClick={() => navigate(-1)} title="Back"><ArrowLeftIcon /> Back</button>
+        <div className="pdf-toolbar-title">
+          <BookIcon />
+          <span>{book.title}</span>
+          {book.bookId && <span className="book-id-badge">{book.bookId}</span>}
+        </div>
+        <div className="pdf-toolbar-controls">
+          <button className="pdf-toolbar-btn" disabled={currentPage <= 1} onClick={() => setCurrentPage((p) => p - 1)}>‹ Prev</button>
+          <span className="pdf-page-info">{currentPage} / {numPages ?? "?"}</span>
+          <button className="pdf-toolbar-btn" disabled={!!numPages && currentPage >= numPages} onClick={() => setCurrentPage((p) => p + 1)}>Next ›</button>
+          <button className="pdf-toolbar-btn" onClick={() => setScale((s) => Math.min(s + 0.2, 3))}>+</button>
+          <button className="pdf-toolbar-btn" onClick={() => setScale((s) => Math.max(s - 0.2, 0.5))}>-</button>
+          {book.downloadAllowed ? (
+            <a className="pdf-toolbar-btn download-active" href={book.pdfUrl} download target="_blank" rel="noreferrer"><DownloadIcon /> Download</a>
+          ) : (
+            <button className="pdf-toolbar-btn locked" title="Download not allowed by uploader" disabled>
+              <LockIcon /> Locked
+            </button>
+          )}
+        </div>
+      </div>
+      {/* Canvas */}
+      <div className="pdf-canvas-container">
+        <canvas ref={canvasRef} className="pdf-canvas" />
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// Upload Page
+// ============================================================================
+function UploadPage() {
+  const navigate = useNavigate();
+  const [formData, setFormData] = useState({ title: "", author: "", category: "", description: "", isbn: "", maxBorrowDays: "14" });
+  const [file, setFile] = useState<File | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState<{ bookId: string; bookMongoId: string } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const categories = ["Fiction", "Non-Fiction", "Science", "Technology", "History", "Biography", "Education", "Mathematics", "Arts", "Language"];
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const f = e.dataTransfer.files[0];
+    if (f?.type === "application/pdf") setFile(f);
+    else setError("Only PDF files are accepted.");
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!file) { setError("Please select a PDF file."); return; }
+    setLoading(true); setError("");
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("title", formData.title);
+      fd.append("author", formData.author);
+      fd.append("category", formData.category);
+      if (formData.description) fd.append("description", formData.description);
+      if (formData.isbn) fd.append("isbn", formData.isbn);
+      fd.append("maxBorrowDays", formData.maxBorrowDays);
+
+      const result = await apiClient.uploadPDF(fd);
+      setSuccess({ bookId: result.bookId, bookMongoId: result.book.id });
+    } catch (err: any) {
+      setError(err.message || "Upload failed");
+    } finally { setLoading(false); }
+  };
+
+  if (success) {
     return (
-      <div className="loading-overlay">
-        <div className="loading-content">
-          <div className="loading-spinner" />
-          <p>Loading...</p>
+      <div className="upload-success">
+        <div className="upload-success-icon">🎉</div>
+        <h2>PDF Uploaded Successfully!</h2>
+        <div className="book-id-display">
+          <span>Your Book ID</span>
+          <code>{success.bookId}</code>
+          <p>Share this ID with students and teachers using <strong>@{success.bookId}</strong> in chat.</p>
+        </div>
+        <div className="upload-success-actions">
+          <button className="btn btn-primary" onClick={() => navigate(`/library/${success.bookMongoId}/read`)}>Read Now</button>
+          <button className="btn btn-secondary" onClick={() => navigate("/library")}>Go to Library</button>
+          <button className="btn btn-ghost" onClick={() => { setSuccess(null); setFile(null); setFormData({ title: "", author: "", category: "", description: "", isbn: "", maxBorrowDays: "14" }); }}>Upload Another</button>
         </div>
       </div>
     );
   }
 
-  if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
-  }
-
-  return <>{children}</>;
-}
-
-// Book Card
-function BookCard({ book, onClick }: { book: Book; onClick: () => void }) {
   return (
-    <div className="book-card" onClick={onClick}>
-      <div className="book-cover">
-        {book.coverImage ? (
-          <img src={book.coverImage} alt={book.title} />
-        ) : (
-          <div className="book-cover-placeholder">📚</div>
-        )}
+    <div className="upload-page">
+      <div className="page-header">
+        <h1 className="page-title">Upload to ELibrary</h1>
+        <p className="page-subtitle">Share academic resources with students and teachers</p>
       </div>
-      <div className="book-info">
-        <h3 className="book-title">{book.title}</h3>
-        <p className="book-author">by {book.author}</p>
-        <div className="book-meta">
-          <span className="book-category">{book.category}</span>
-          <span
-            className={`book-availability ${book.availableCopies > 0 ? "available" : "unavailable"}`}
+
+      <div className="upload-layout">
+        <form className="upload-form" onSubmit={handleSubmit}>
+          {error && <div className="alert alert-error">{error}</div>}
+
+          {/* Drop Zone */}
+          <div
+            className={`pdf-drop-zone ${dragOver ? "drag-active" : ""} ${file ? "has-file" : ""}`}
+            onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={handleDrop}
+            onClick={() => fileInputRef.current?.click()}
           >
-            {book.availableCopies > 0
-              ? `${book.availableCopies} available`
-              : "Unavailable"}
-          </span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ============================================================================
-// Pages
-// ============================================================================
-
-// Login Page
-function LoginPage() {
-  const { login, register, isAuthenticated } = useAuth();
-  const navigate = useNavigate();
-  const [isRegister, setIsRegister] = useState(false);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [formData, setFormData] = useState({
-    email: "",
-    password: "",
-    firstName: "",
-    lastName: "",
-  });
-
-  useEffect(() => {
-    if (isAuthenticated) {
-      navigate("/dashboard");
-    }
-  }, [isAuthenticated, navigate]);
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setError("");
-    setLoading(true);
-
-    try {
-      if (isRegister) {
-        await register(formData);
-      } else {
-        await login({ email: formData.email, password: formData.password });
-      }
-      navigate("/dashboard");
-    } catch (err: unknown) {
-      const error = err as { message?: string };
-      setError(error.message || "An error occurred");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div className="auth-container">
-      <div className="auth-card">
-        <div className="auth-header">
-          <div className="auth-logo">📚</div>
-          <h1 className="auth-title">
-            {isRegister ? "Create Account" : "Welcome Back"}
-          </h1>
-          <p className="auth-subtitle">
-            {isRegister ? "Join EduLibrary today" : "Sign in to your account"}
-          </p>
-        </div>
-
-        {error && <div className="alert alert-error">{error}</div>}
-
-        <form onSubmit={handleSubmit}>
-          {isRegister && (
-            <>
-              <div className="form-group">
-                <label className="form-label">First Name</label>
-                <input
-                  type="text"
-                  className="form-input"
-                  value={formData.firstName}
-                  onChange={(e) =>
-                    setFormData({ ...formData, firstName: e.target.value })
-                  }
-                  required
-                  placeholder="Enter your first name"
-                />
-              </div>
-              <div className="form-group">
-                <label className="form-label">Last Name</label>
-                <input
-                  type="text"
-                  className="form-input"
-                  value={formData.lastName}
-                  onChange={(e) =>
-                    setFormData({ ...formData, lastName: e.target.value })
-                  }
-                  required
-                  placeholder="Enter your last name"
-                />
-              </div>
-            </>
-          )}
-          <div className="form-group">
-            <label className="form-label">Email</label>
-            <input
-              type="email"
-              className="form-input"
-              value={formData.email}
-              onChange={(e) =>
-                setFormData({ ...formData, email: e.target.value })
-              }
-              required
-              placeholder="Enter your email"
-            />
-          </div>
-          <div className="form-group">
-            <label className="form-label">Password</label>
-            <input
-              type="password"
-              className="form-input"
-              value={formData.password}
-              onChange={(e) =>
-                setFormData({ ...formData, password: e.target.value })
-              }
-              required
-              placeholder="Enter your password"
-            />
-          </div>
-          <button
-            type="submit"
-            className="btn btn-primary btn-lg"
-            style={{ width: "100%" }}
-            disabled={loading}
-          >
-            {loading ? (
-              <span className="loading-spinner" />
-            ) : isRegister ? (
-              "Create Account"
+            <input ref={fileInputRef} type="file" accept="application/pdf" style={{ display: "none" }} onChange={(e: ChangeEvent<HTMLInputElement>) => { const f = e.target.files?.[0]; if (f) setFile(f); }} />
+            {file ? (
+              <>
+                <div className="drop-zone-icon">📄</div>
+                <div className="drop-zone-filename">{file.name}</div>
+                <div className="drop-zone-size">{(file.size / 1024 / 1024).toFixed(2)} MB</div>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => { e.stopPropagation(); setFile(null); }}>Remove</button>
+              </>
             ) : (
-              "Sign In"
+              <>
+                <div className="drop-zone-icon"><UploadIcon /></div>
+                <div className="drop-zone-text">Drag & drop your PDF here</div>
+                <div className="drop-zone-subtext">or click to browse · Max 100 MB</div>
+              </>
             )}
+          </div>
+
+          <div className="form-row">
+            <div className="form-group">
+              <label className="form-label">Title *</label>
+              <input className="form-input" required value={formData.title} onChange={(e) => setFormData({ ...formData, title: e.target.value })} placeholder="Book or document title" />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Author *</label>
+              <input className="form-input" required value={formData.author} onChange={(e) => setFormData({ ...formData, author: e.target.value })} placeholder="Author name" />
+            </div>
+          </div>
+
+          <div className="form-row">
+            <div className="form-group">
+              <label className="form-label">Category *</label>
+              <select className="form-input" required value={formData.category} onChange={(e) => setFormData({ ...formData, category: e.target.value })}>
+                <option value="">Select category</option>
+                {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+            <div className="form-group">
+              <label className="form-label">ISBN (optional)</label>
+              <input className="form-input" value={formData.isbn} onChange={(e) => setFormData({ ...formData, isbn: e.target.value })} placeholder="e.g. 978-3-16-148410-0" />
+            </div>
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">Description (optional)</label>
+            <textarea className="form-input form-textarea" rows={3} value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} placeholder="Brief description of the resource…" />
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">Maximum Borrow Duration: <strong>{formData.maxBorrowDays} days</strong></label>
+            <input type="range" min="1" max="21" value={formData.maxBorrowDays} onChange={(e) => setFormData({ ...formData, maxBorrowDays: e.target.value })} className="form-range" />
+            <div className="range-labels"><span>1 day</span><span>21 days (max)</span></div>
+          </div>
+
+          <button type="submit" className="btn btn-primary btn-lg" style={{ width: "100%" }} disabled={loading || !file}>
+            {loading ? <><span className="loading-spinner" /> Uploading…</> : <><UploadIcon /> Upload to Library</>}
           </button>
         </form>
 
-        <div className="auth-toggle">
-          {isRegister ? "Already have an account?" : "Don't have an account?"}
-          <button
-            className="auth-toggle-link"
-            onClick={() => setIsRegister(!isRegister)}
-            style={{ background: "none", border: "none", cursor: "pointer" }}
-          >
-            {isRegister ? "Sign In" : "Sign Up"}
-          </button>
+        <div className="upload-info-panel">
+          <h3>📚 How It Works</h3>
+          <ol className="upload-steps">
+            <li><strong>Upload</strong> your PDF — a unique Book ID (e.g. LIB-A4F2XX) is auto-generated.</li>
+            <li><strong>Students borrow</strong> the PDF for 1–{formData.maxBorrowDays} days and read it online.</li>
+            <li><strong>Share in Chat</strong> using <code>@LIB-XXXXX</code> to mention the book.</li>
+            <li><strong>Download</strong> requires your explicit approval per student request.</li>
+          </ol>
+          <div className="upload-info-tip">
+            <LockIcon /> Download is <strong>disabled by default</strong>. You can toggle it from the library page anytime.
+          </div>
         </div>
       </div>
     </div>
   );
 }
 
-// Books Page
-function BooksPage() {
+// ============================================================================
+// Library Page (browsable grid of all PDFs)
+// ============================================================================
+function LibraryPage() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [books, setBooks] = useState<Book[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -962,135 +765,76 @@ function BooksPage() {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
 
+  const categories = ["Fiction", "Non-Fiction", "Science", "Technology", "History", "Biography", "Education", "Mathematics", "Arts", "Language"];
+
   const fetchBooks = useCallback(async () => {
     setLoading(true);
     try {
-      const result = await apiClient.getBooks({
-        page,
-        search,
-        category: category || undefined,
-      });
-      setBooks(result.items);
+      const result = await apiClient.getBooks({ page, search, category: category || undefined });
+      setBooks(result.items.filter((b) => b.pdfUrl)); // Only books with PDFs
       setTotalPages(result.totalPages);
-    } catch (error) {
-      console.error("Failed to fetch books:", error);
-    } finally {
-      setLoading(false);
-    }
+    } catch (e) { console.error(e); }
+    finally { setLoading(false); }
   }, [page, search, category]);
 
-  useEffect(() => {
-    fetchBooks();
-  }, [fetchBooks]);
-
-  const handleSearch = (e: FormEvent) => {
-    e.preventDefault();
-    setPage(1);
-    fetchBooks();
-  };
-
-  const categories = [
-    "Fiction",
-    "Non-Fiction",
-    "Science",
-    "Technology",
-    "History",
-    "Biography",
-    "Education",
-  ];
+  useEffect(() => { fetchBooks(); }, [fetchBooks]);
 
   return (
     <div>
       <div className="page-header">
-        <h1 className="page-title">Library Books</h1>
-        <p className="page-subtitle">
-          Browse and borrow books from our collection
-        </p>
+        <div>
+          <h1 className="page-title">📚 ELibrary</h1>
+          <p className="page-subtitle">Browse, read, and borrow academic PDF resources</p>
+        </div>
+        <Link to="/upload" className="btn btn-primary"><UploadIcon /> Upload PDF</Link>
       </div>
 
-      <form className="search-bar" onSubmit={handleSearch}>
-        <div className="search-input-wrapper">
-          <SearchIcon />
-          <input
-            type="text"
-            className="search-input"
-            placeholder="Search books by title or author..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-        <select
-          className="filter-select"
-          value={category}
-          onChange={(e) => {
-            setCategory(e.target.value);
-            setPage(1);
-          }}
-        >
+      <form className="search-bar" onSubmit={(e) => { e.preventDefault(); setPage(1); fetchBooks(); }}>
+        <div className="search-input-wrapper"><SearchIcon /><input type="text" className="search-input" placeholder="Search by title, author…" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
+        <select className="filter-select" value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }}>
           <option value="">All Categories</option>
-          {categories.map((cat) => (
-            <option key={cat} value={cat}>
-              {cat}
-            </option>
-          ))}
+          {categories.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
-        <button type="submit" className="btn btn-primary">
-          Search
-        </button>
+        <button type="submit" className="btn btn-primary">Search</button>
       </form>
 
       {loading ? (
-        <div
-          className="loading-content"
-          style={{ padding: "4rem", textAlign: "center" }}
-        >
-          <div className="loading-spinner" />
-        </div>
+        <div className="loading-content" style={{ padding: "4rem", textAlign: "center" }}><div className="loading-spinner" /></div>
       ) : books.length === 0 ? (
-        <div className="empty-state">
-          <h3>No books found</h3>
-          <p>Try adjusting your search or filters</p>
-        </div>
+        <div className="empty-state"><h3>No PDFs found</h3><p>Be the first to upload!</p><Link to="/upload" className="btn btn-primary" style={{ marginTop: "1rem" }}>Upload a PDF</Link></div>
       ) : (
         <>
-          <div className="book-grid">
+          <div className="library-grid">
             {books.map((book) => (
-              <BookCard
-                key={book.id}
-                book={book}
-                onClick={() => navigate(`/books/${book.id}`)}
-              />
+              <div key={book.id} className="library-card">
+                <div className="library-card-cover">
+                  <span className="library-card-emoji">📖</span>
+                  {book.bookId && <span className="library-book-id">{book.bookId}</span>}
+                </div>
+                <div className="library-card-body">
+                  <h3 className="library-card-title">{book.title}</h3>
+                  <p className="library-card-author">by {book.author}</p>
+                  <span className="book-category">{book.category}</span>
+                  {book.fileSize && <p className="library-card-size">{(book.fileSize / 1024 / 1024).toFixed(1)} MB · max {book.maxBorrowDays}d borrow</p>}
+                </div>
+                <div className="library-card-actions">
+                  <button className="btn btn-primary btn-sm" onClick={() => navigate(`/library/${book.id}/read`)}>
+                    <EyeIcon /> Read Online
+                  </button>
+                  {book.uploadedBy === user?.id && (
+                    <button className="btn btn-secondary btn-sm" onClick={() => navigate(`/library/${book.id}/manage`)}>Manage</button>
+                  )}
+                </div>
+              </div>
             ))}
           </div>
-
           {totalPages > 1 && (
             <div className="pagination">
-              <button
-                className="pagination-btn"
-                disabled={page === 1}
-                onClick={() => setPage(page - 1)}
-              >
-                Previous
-              </button>
-              {Array.from({ length: Math.min(5, totalPages) }, (_, i) => {
-                const pageNum = i + 1;
-                return (
-                  <button
-                    key={pageNum}
-                    className={`pagination-btn ${page === pageNum ? "active" : ""}`}
-                    onClick={() => setPage(pageNum)}
-                  >
-                    {pageNum}
-                  </button>
-                );
-              })}
-              <button
-                className="pagination-btn"
-                disabled={page === totalPages}
-                onClick={() => setPage(page + 1)}
-              >
-                Next
-              </button>
+              <button className="pagination-btn" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button>
+              {Array.from({ length: Math.min(5, totalPages) }, (_, i) => (
+                <button key={i + 1} className={`pagination-btn ${page === i + 1 ? "active" : ""}`} onClick={() => setPage(i + 1)}>{i + 1}</button>
+              ))}
+              <button className="pagination-btn" disabled={page === totalPages} onClick={() => setPage(page + 1)}>Next</button>
             </div>
           )}
         </>
@@ -1099,440 +843,407 @@ function BooksPage() {
   );
 }
 
-// Book Detail Page
-function BookDetailPage() {
-  const { id } = useParams<{ id: string }>();
-  const navigate = useNavigate();
-  const [book, setBook] = useState<Book | null>(null);
-  const [borrows, setBorrows] = useState<Borrow[]>([]);
+// ============================================================================
+// Permissions Page (uploader manages download requests)
+// ============================================================================
+function PermissionsPage() {
+  const [requests, setRequests] = useState<DownloadRequest[]>([]);
   const [loading, setLoading] = useState(true);
-  const [borrowing, setBorrowing] = useState(false);
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
+  const [responding, setResponding] = useState<string | null>(null);
 
   useEffect(() => {
-    const fetchData = async () => {
-      if (!id) return;
-      try {
-        const [bookData, borrowsData] = await Promise.all([
-          apiClient.getBook(id),
-          apiClient.getMyBorrows(),
-        ]);
-        setBook(bookData);
-        setBorrows(borrowsData);
-      } catch (error) {
-        console.error("Failed to fetch book:", error);
-        setError("Failed to load book details");
-      } finally {
-        setLoading(false);
-      }
-    };
+    apiClient.getPendingDownloadRequests().then(setRequests).catch(console.error).finally(() => setLoading(false));
+  }, []);
 
-    fetchData();
-  }, [id]);
-
-  const activeBorrow = borrows.find((b) => b.bookId === id && !b.returnedAt);
-
-  const handleBorrow = async () => {
-    if (!id || !book) return;
-    setBorrowing(true);
-    setError("");
+  const respond = async (requestId: string, approve: boolean) => {
+    setResponding(requestId);
     try {
-      await apiClient.borrowBook(id);
-      setSuccess("Book borrowed successfully!");
-      const [updatedBook, updatedBorrows] = await Promise.all([
-        apiClient.getBook(id),
-        apiClient.getMyBorrows(),
-      ]);
-      setBook(updatedBook);
-      setBorrows(updatedBorrows);
-    } catch (err: unknown) {
-      const error = err as { message?: string };
-      setError(error.message || "Failed to borrow book");
-    } finally {
-      setBorrowing(false);
-    }
+      await apiClient.respondDownload(requestId, approve);
+      setRequests((prev) => prev.filter((r) => r.id !== requestId));
+    } catch (e: any) { alert(e.message); }
+    finally { setResponding(null); }
   };
-
-  const handleReturn = async () => {
-    if (!activeBorrow) return;
-    setBorrowing(true);
-    setError("");
-    try {
-      await apiClient.returnBook(activeBorrow.id);
-      setSuccess("Book returned successfully!");
-      const [updatedBook, updatedBorrows] = await Promise.all([
-        apiClient.getBook(id!),
-        apiClient.getMyBorrows(),
-      ]);
-      setBook(updatedBook);
-      setBorrows(updatedBorrows);
-    } catch (err: unknown) {
-      const error = err as { message?: string };
-      setError(error.message || "Failed to return book");
-    } finally {
-      setBorrowing(false);
-    }
-  };
-
-  if (loading) {
-    return (
-      <div
-        className="loading-content"
-        style={{ padding: "4rem", textAlign: "center" }}
-      >
-        <div className="loading-spinner" />
-      </div>
-    );
-  }
-
-  if (!book) {
-    return (
-      <div className="empty-state">
-        <h3>Book not found</h3>
-        <p>The book you're looking for doesn't exist</p>
-        <button className="btn btn-primary" onClick={() => navigate("/books")}>
-          Back to Books
-        </button>
-      </div>
-    );
-  }
 
   return (
     <div>
-      <Link to="/books" className="back-link">
-        <ArrowLeftIcon /> Back to Books
-      </Link>
-
-      {error && <div className="alert alert-error">{error}</div>}
-      {success && <div className="alert alert-success">{success}</div>}
-
-      <div className="book-detail">
-        <div className="book-detail-cover">
-          {book.coverImage ? (
-            <img src={book.coverImage} alt={book.title} />
-          ) : (
-            <div
-              className="book-cover-placeholder"
-              style={{ fontSize: "5rem" }}
-            >
-              📚
-            </div>
-          )}
-        </div>
-
-        <div className="book-detail-info">
-          <div>
-            <h1 className="book-detail-title">{book.title}</h1>
-            <p className="book-detail-author">by {book.author}</p>
-          </div>
-
-          <div className="book-detail-meta">
-            <div className="meta-item">
-              <span className="book-category">{book.category}</span>
-            </div>
-            {book.publishedYear && (
-              <div className="meta-item">
-                <span>Published: {book.publishedYear}</span>
-              </div>
-            )}
-            {book.publisher && (
-              <div className="meta-item">
-                <span>Publisher: {book.publisher}</span>
-              </div>
-            )}
-            <div className="meta-item">
-              <span>ISBN: {book.isbn}</span>
-            </div>
-          </div>
-
-          <div
-            className={`book-availability ${book.availableCopies > 0 ? "available" : "unavailable"}`}
-          >
-            {book.availableCopies} of {book.totalCopies} copies available
-          </div>
-
-          {book.description && (
-            <div className="book-description">
-              <h3
-                style={{ marginBottom: "0.5rem", color: "var(--text-primary)" }}
-              >
-                Description
-              </h3>
-              <p>{book.description}</p>
-            </div>
-          )}
-
-          <div className="book-actions">
-            {activeBorrow ? (
-              <>
-                <div className="badge badge-success">
-                  Due: {new Date(activeBorrow.dueDate).toLocaleDateString()}
-                </div>
-                <button
-                  className="btn btn-secondary"
-                  onClick={handleReturn}
-                  disabled={borrowing}
-                >
-                  {borrowing ? (
-                    <span className="loading-spinner" />
-                  ) : (
-                    "Return Book"
-                  )}
-                </button>
-              </>
-            ) : (
-              <button
-                className="btn btn-primary"
-                onClick={handleBorrow}
-                disabled={borrowing || book.availableCopies === 0}
-              >
-                {borrowing ? (
-                  <span className="loading-spinner" />
-                ) : (
-                  "Borrow Book"
-                )}
-              </button>
-            )}
-          </div>
-        </div>
+      <div className="page-header">
+        <h1 className="page-title">Download Requests</h1>
+        <p className="page-subtitle">Approve or reject download requests for your uploads</p>
       </div>
+      {loading ? <div className="loading-content" style={{ padding: "4rem", textAlign: "center" }}><div className="loading-spinner" /></div>
+        : requests.length === 0 ? (
+          <div className="empty-state"><h3>No pending requests</h3><p>When students request download access, they'll appear here.</p></div>
+        ) : (
+          <div className="permissions-list">
+            {requests.map((req) => (
+              <div key={req.id} className="permission-card">
+                <div className="permission-card-book">
+                  <BookIcon />
+                  <div>
+                    <div className="permission-book-title">{req.book?.title || req.bookId}</div>
+                    <div className="permission-book-id">{req.book?.bookId}</div>
+                  </div>
+                </div>
+                <div className="permission-card-meta">
+                  <span>Requester: <code>{req.requesterId}</code></span>
+                  <span>{new Date(req.createdAt).toLocaleDateString()}</span>
+                </div>
+                <div className="permission-card-actions">
+                  <button className="btn btn-success btn-sm" disabled={responding === req.id} onClick={() => respond(req.id, true)}>✓ Approve</button>
+                  <button className="btn btn-danger btn-sm" disabled={responding === req.id} onClick={() => respond(req.id, false)}>✗ Reject</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
     </div>
   );
 }
 
-// Dashboard Icons
-const DashboardIcon = () => (
-  <svg
-    width="20"
-    height="20"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <rect x="3" y="3" width="7" height="7" />
-    <rect x="14" y="3" width="7" height="7" />
-    <rect x="14" y="14" width="7" height="7" />
-    <rect x="3" y="14" width="7" height="7" />
-  </svg>
-);
-
-const ClockIcon = () => (
-  <svg
-    width="20"
-    height="20"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <circle cx="12" cy="12" r="10" />
-    <polyline points="12 6 12 12 16 14" />
-  </svg>
-);
-
-const TrendingUpIcon = () => (
-  <svg
-    width="20"
-    height="20"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <polyline points="23 6 13.5 15.5 8.5 10.5 1 18" />
-    <polyline points="17 6 23 6 23 12" />
-  </svg>
-);
-
-const MinimizeIcon = () => (
-  <svg
-    width="16"
-    height="16"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <line x1="5" y1="12" x2="19" y2="12" />
-  </svg>
-);
-
-const CloseIcon = () => (
-  <svg
-    width="16"
-    height="16"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <line x1="18" y1="6" x2="6" y2="18" />
-    <line x1="6" y1="6" x2="18" y2="18" />
-  </svg>
-);
-
-// Dashboard Page
+// ============================================================================
+// Dashboard Page (with active borrow countdowns)
+// ============================================================================
 function DashboardPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const [stats, setStats] = useState({
-    borrowedBooks: 0,
-    dueSoon: 0,
-    totalBorrows: 0,
-  });
-  const [recentBorrows, setRecentBorrows] = useState<Borrow[]>([]);
+  const [activeBorrows, setActiveBorrows] = useState<Borrow[]>([]);
+  const [stats, setStats] = useState({ borrowed: 0, dueSoon: 0, total: 0 });
   const [loading, setLoading] = useState(true);
+  const [pendingRequests, setPendingRequests] = useState(0);
+  const [returning, setReturning] = useState<string | null>(null);
 
-  useEffect(() => {
-    const fetchDashboardData = async () => {
-      try {
-        const borrows = await apiClient.getMyBorrows();
-        const activeBorrows = borrows.filter((b) => !b.returnedAt);
-        const now = new Date();
-        const threeDaysFromNow = new Date(
-          now.getTime() + 3 * 24 * 60 * 60 * 1000,
-        );
-
-        const dueSoon = activeBorrows.filter((b) => {
-          const dueDate = new Date(b.dueDate);
-          return dueDate <= threeDaysFromNow && dueDate >= now;
-        });
-
-        setStats({
-          borrowedBooks: activeBorrows.length,
-          dueSoon: dueSoon.length,
-          totalBorrows: borrows.length,
-        });
-        setRecentBorrows(borrows.slice(0, 5));
-      } catch (error) {
-        console.error("Failed to fetch dashboard data:", error);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchDashboardData();
+  const load = useCallback(async () => {
+    try {
+      const [active, all] = await Promise.all([
+        apiClient.getMyActiveBorrows(),
+        apiClient.getMyBorrows(),
+      ]);
+      setActiveBorrows(active);
+      const threeDays = 3 * 86400000;
+      const dueSoon = active.filter((b) => b.msRemaining != null && b.msRemaining <= threeDays);
+      setStats({ borrowed: active.length, dueSoon: dueSoon.length, total: all.length });
+    } catch (e) { console.error(e); }
+    finally { setLoading(false); }
   }, []);
 
-  const getGreeting = () => {
-    const hour = new Date().getHours();
-    if (hour < 12) return "Good Morning";
-    if (hour < 18) return "Good Afternoon";
-    return "Good Evening";
+  useEffect(() => {
+    load();
+    // Check pending download requests for uploaders
+    apiClient.getPendingDownloadRequests().then((reqs) => setPendingRequests(reqs.length)).catch(() => {});
+  }, [load]);
+
+  const handleReturn = async (borrowId: string) => {
+    setReturning(borrowId);
+    try {
+      await apiClient.returnBook(borrowId);
+      await load();
+    } catch (e: any) { alert(e.message); }
+    finally { setReturning(null); }
   };
 
-  if (loading) {
-    return (
-      <div
-        className="loading-content"
-        style={{ padding: "4rem", textAlign: "center" }}
-      >
-        <div className="loading-spinner" />
-      </div>
-    );
-  }
+  const getGreeting = () => {
+    const h = new Date().getHours();
+    return h < 12 ? "Good Morning" : h < 18 ? "Good Afternoon" : "Good Evening";
+  };
+
+  if (loading) return <div className="loading-content" style={{ padding: "4rem", textAlign: "center" }}><div className="loading-spinner" /></div>;
 
   return (
     <div className="dashboard">
       <div className="dashboard-header">
         <div className="dashboard-welcome">
-          <h1 className="dashboard-greeting">
-            {getGreeting()}, {user?.firstName}! 👋
-          </h1>
-          <p className="dashboard-subtitle">
-            Here's what's happening with your library account today.
-          </p>
+          <h1 className="dashboard-greeting">{getGreeting()}, {user?.firstName}! 👋</h1>
+          <p className="dashboard-subtitle">Track your borrowed PDFs and manage your reading challenges.</p>
+        </div>
+        <div className="dashboard-header-actions">
+          {pendingRequests > 0 && (
+            <button className="btn btn-warning" onClick={() => navigate("/permissions")}>
+              🔔 {pendingRequests} Download Request{pendingRequests > 1 ? "s" : ""}
+            </button>
+          )}
+          <Link to="/upload" className="btn btn-primary"><UploadIcon /> Upload PDF</Link>
         </div>
       </div>
 
       <div className="dashboard-stats">
-        <div className="stat-card">
-          <div className="stat-icon books">
-            <BookIcon />
-          </div>
-          <div className="stat-info">
-            <span className="stat-value">{stats.borrowedBooks}</span>
-            <span className="stat-label">Books Borrowed</span>
-          </div>
-        </div>
-
-        <div className="stat-card">
-          <div className="stat-icon warning">
-            <ClockIcon />
-          </div>
-          <div className="stat-info">
-            <span className="stat-value">{stats.dueSoon}</span>
-            <span className="stat-label">Due Soon</span>
-          </div>
-        </div>
-
-        <div className="stat-card">
-          <div className="stat-icon success">
-            <TrendingUpIcon />
-          </div>
-          <div className="stat-info">
-            <span className="stat-value">{stats.totalBorrows}</span>
-            <span className="stat-label">Total Borrows</span>
-          </div>
-        </div>
+        <div className="stat-card"><div className="stat-icon books"><BookIcon /></div><div className="stat-info"><span className="stat-value">{stats.borrowed}</span><span className="stat-label">Active Borrows</span></div></div>
+        <div className="stat-card"><div className="stat-icon warning"><ClockIcon /></div><div className="stat-info"><span className="stat-value">{stats.dueSoon}</span><span className="stat-label">Due Soon</span></div></div>
+        <div className="stat-card"><div className="stat-icon success"><TrendingUpIcon /></div><div className="stat-info"><span className="stat-value">{stats.total}</span><span className="stat-label">Total Borrows</span></div></div>
       </div>
+
+      {/* Active Borrow Cards */}
+      {activeBorrows.length > 0 && (
+        <div className="dashboard-section">
+          <h2 className="section-title">📚 Your Active Reading Challenges</h2>
+          <div className="borrow-cards">
+            {activeBorrows.map((borrow) => (
+              <div key={borrow.id} className={`borrow-card ${borrow.msRemaining != null && borrow.msRemaining < 86400000 ? "urgent" : ""}`}>
+                <div className="borrow-card-left">
+                  <BorrowCountdown msRemaining={borrow.msRemaining ?? 0} durationDays={borrow.durationDays} />
+                </div>
+                <div className="borrow-card-info">
+                  <h3 className="borrow-title">{borrow.book?.title || borrow.bookId}</h3>
+                  <p className="borrow-author">{borrow.book?.author}</p>
+                  {borrow.book?.bookId && <span className="book-id-badge">{borrow.book.bookId}</span>}
+                  <p className="borrow-due">Due: {new Date(borrow.dueDate).toLocaleDateString()}</p>
+                </div>
+                <div className="borrow-card-actions">
+                  {borrow.book?.pdfUrl && (
+                    <button className="btn btn-primary btn-sm" onClick={() => navigate(`/library/${borrow.bookId}/read`)}>
+                      <EyeIcon /> Read
+                    </button>
+                  )}
+                  <button className="btn btn-secondary btn-sm" disabled={returning === borrow.id} onClick={() => handleReturn(borrow.id)}>
+                    {returning === borrow.id ? <span className="loading-spinner" /> : "Return"}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="dashboard-grid">
         <div className="dashboard-card">
-          <div className="card-header">
-            <h3>Quick Actions</h3>
-          </div>
+          <div className="card-header"><h3>Quick Actions</h3></div>
           <div className="quick-actions">
-            <button
-              className="quick-action-btn"
-              onClick={() => navigate("/books")}
-            >
-              <BookIcon />
-              <span>Browse Books</span>
-            </button>
-            <button
-              className="quick-action-btn"
-              onClick={() => navigate("/chat")}
-            >
-              <ChatIcon />
-              <span>Open Chat</span>
-            </button>
+            <button className="quick-action-btn" onClick={() => navigate("/library")}><BookIcon /><span>Browse Library</span></button>
+            <button className="quick-action-btn" onClick={() => navigate("/upload")}><UploadIcon /><span>Upload PDF</span></button>
+            <button className="quick-action-btn" onClick={() => navigate("/chat")}><ChatIcon /><span>Open Chat</span></button>
+            {pendingRequests > 0 && (
+              <button className="quick-action-btn" onClick={() => navigate("/permissions")}>
+                <span style={{ fontSize: "1.2rem" }}>🔔</span><span>Download Requests</span>
+              </button>
+            )}
           </div>
         </div>
-
-        <div className="dashboard-card">
-          <div className="card-header">
-            <h3>Recent Activity</h3>
+        {activeBorrows.length === 0 && (
+          <div className="dashboard-card">
+            <div className="card-header"><h3>Get Started</h3></div>
+            <div style={{ padding: "1rem", color: "var(--text-secondary)" }}>
+              <p>You have no active borrows. Browse the library and borrow a PDF to start a reading challenge!</p>
+              <Link to="/library" className="btn btn-primary" style={{ marginTop: "1rem", display: "inline-flex" }}>Browse Library</Link>
+            </div>
           </div>
-          <div className="activity-list">
-            {recentBorrows.length === 0 ? (
-              <p className="no-activity">No recent activity</p>
-            ) : (
-              recentBorrows.map((borrow) => (
-                <div key={borrow.id} className="activity-item">
-                  <div className="activity-icon">📚</div>
-                  <div className="activity-details">
-                    <span className="activity-title">
-                      {borrow.returnedAt ? "Returned" : "Borrowed"} a book
-                    </span>
-                    <span className="activity-time">
-                      {new Date(borrow.borrowedAt).toLocaleDateString()}
-                    </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// Books Page (legacy, for non-PDF books)
+// ============================================================================
+function BooksPage() {
+  const navigate = useNavigate();
+  const [books, setBooks] = useState<Book[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState("");
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const categories = ["Fiction", "Non-Fiction", "Science", "Technology", "History", "Biography", "Education"];
+
+  const fetchBooks = useCallback(async () => {
+    setLoading(true);
+    try {
+      const result = await apiClient.getBooks({ page, search, category: category || undefined });
+      setBooks(result.items);
+      setTotalPages(result.totalPages);
+    } catch (e) { console.error(e); }
+    finally { setLoading(false); }
+  }, [page, search, category]);
+
+  useEffect(() => { fetchBooks(); }, [fetchBooks]);
+
+  return (
+    <div>
+      <div className="page-header">
+        <h1 className="page-title">Library Books</h1>
+        <p className="page-subtitle">Browse and borrow books from our collection</p>
+      </div>
+      <form className="search-bar" onSubmit={(e) => { e.preventDefault(); setPage(1); fetchBooks(); }}>
+        <div className="search-input-wrapper"><SearchIcon /><input type="text" className="search-input" placeholder="Search books by title or author…" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
+        <select className="filter-select" value={category} onChange={(e) => { setCategory(e.target.value); setPage(1); }}>
+          <option value="">All Categories</option>
+          {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+        <button type="submit" className="btn btn-primary">Search</button>
+      </form>
+
+      {loading ? <div className="loading-content" style={{ padding: "4rem", textAlign: "center" }}><div className="loading-spinner" /></div>
+        : books.length === 0 ? <div className="empty-state"><h3>No books found</h3><p>Try adjusting your search or filters</p></div>
+        : (
+          <>
+            <div className="book-grid">
+              {books.map((book) => (
+                <div key={book.id} className="book-card" onClick={() => navigate(`/books/${book.id}`)}>
+                  <div className="book-cover"><div className="book-cover-placeholder">📚</div></div>
+                  <div className="book-info">
+                    <h3 className="book-title">{book.title}</h3>
+                    <p className="book-author">by {book.author}</p>
+                    <div className="book-meta">
+                      <span className="book-category">{book.category}</span>
+                      <span className={`book-availability ${book.availableCopies > 0 ? "available" : "unavailable"}`}>
+                        {book.availableCopies > 0 ? `${book.availableCopies} available` : "Unavailable"}
+                      </span>
+                    </div>
+                    {book.bookId && <span className="book-id-badge" style={{ marginTop: "0.5rem" }}>{book.bookId}</span>}
                   </div>
                 </div>
-              ))
+              ))}
+            </div>
+            {totalPages > 1 && (
+              <div className="pagination">
+                <button className="pagination-btn" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button>
+                {Array.from({ length: Math.min(5, totalPages) }, (_, i) => (
+                  <button key={i + 1} className={`pagination-btn ${page === i + 1 ? "active" : ""}`} onClick={() => setPage(i + 1)}>{i + 1}</button>
+                ))}
+                <button className="pagination-btn" disabled={page === totalPages} onClick={() => setPage(page + 1)}>Next</button>
+              </div>
+            )}
+          </>
+        )}
+    </div>
+  );
+}
+
+// ============================================================================
+// Book Detail Page — with borrow duration selector
+// ============================================================================
+function BookDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const [book, setBook] = useState<Book | null>(null);
+  const [borrows, setBorrows] = useState<Borrow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [borrowing, setBorrowing] = useState(false);
+  const [durationDays, setDurationDays] = useState(7);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const [requestingDownload, setRequestingDownload] = useState(false);
+  const [downloadRequested, setDownloadRequested] = useState(false);
+
+  useEffect(() => {
+    const fetchData = async () => {
+      if (!id) return;
+      try {
+        const [bookData, borrowsData] = await Promise.all([apiClient.getBook(id), apiClient.getMyBorrows()]);
+        setBook(bookData);
+        setBorrows(borrowsData);
+      } catch (e) { setError("Failed to load book details"); }
+      finally { setLoading(false); }
+    };
+    fetchData();
+  }, [id]);
+
+  const activeBorrow = borrows.find((b) => b.bookId === id && b.status === "ACTIVE");
+
+  const handleBorrow = async () => {
+    if (!id || !book) return;
+    setBorrowing(true); setError("");
+    try {
+      await apiClient.borrowBook(id, durationDays);
+      setSuccess(`Book borrowed for ${durationDays} day${durationDays > 1 ? "s" : ""}!`);
+      const [updatedBook, updatedBorrows] = await Promise.all([apiClient.getBook(id), apiClient.getMyBorrows()]);
+      setBook(updatedBook); setBorrows(updatedBorrows);
+    } catch (err: any) { setError(err.message || "Failed to borrow book"); }
+    finally { setBorrowing(false); }
+  };
+
+  const handleReturn = async () => {
+    if (!activeBorrow) return;
+    setBorrowing(true); setError("");
+    try {
+      await apiClient.returnBook(activeBorrow.id);
+      setSuccess("Book returned!");
+      const [updatedBook, updatedBorrows] = await Promise.all([apiClient.getBook(id!), apiClient.getMyBorrows()]);
+      setBook(updatedBook); setBorrows(updatedBorrows);
+    } catch (err: any) { setError(err.message || "Failed to return book"); }
+    finally { setBorrowing(false); }
+  };
+
+  const handleRequestDownload = async () => {
+    if (!id) return;
+    setRequestingDownload(true);
+    try {
+      await apiClient.requestDownload(id);
+      setDownloadRequested(true);
+      setSuccess("Download request sent to the uploader!");
+    } catch (err: any) { setError(err.message); }
+    finally { setRequestingDownload(false); }
+  };
+
+  if (loading) return <div className="loading-content" style={{ padding: "4rem", textAlign: "center" }}><div className="loading-spinner" /></div>;
+  if (!book) return <div className="empty-state"><h3>Book not found</h3><button className="btn btn-primary" onClick={() => navigate("/books")}>Back to Books</button></div>;
+
+  return (
+    <div>
+      <Link to="/books" className="back-link"><ArrowLeftIcon /> Back to Books</Link>
+      {error && <div className="alert alert-error">{error}</div>}
+      {success && <div className="alert alert-success">{success}</div>}
+
+      <div className="book-detail">
+        <div className="book-detail-cover">
+          <div className="book-cover-placeholder" style={{ fontSize: "5rem" }}>📚</div>
+          {book.bookId && <div style={{ marginTop: "1rem" }}><span className="book-id-badge">{book.bookId}</span></div>}
+        </div>
+        <div className="book-detail-info">
+          <h1 className="book-detail-title">{book.title}</h1>
+          <p className="book-detail-author">by {book.author}</p>
+
+          <div className="book-detail-meta">
+            <span className="book-category">{book.category}</span>
+            <span className={`book-availability ${book.availableCopies > 0 ? "available" : "unavailable"}`}>{book.availableCopies} of {book.totalCopies} available</span>
+          </div>
+
+          {book.description && <div className="book-description"><h3>Description</h3><p>{book.description}</p></div>}
+
+          {/* PDF Actions */}
+          {book.pdfUrl && (
+            <div className="pdf-actions">
+              <button className="btn btn-primary" onClick={() => navigate(`/library/${book.id}/read`)}>
+                <EyeIcon /> Read Online
+              </button>
+              {book.downloadAllowed ? (
+                <a className="btn btn-success" href={book.pdfUrl} download target="_blank" rel="noreferrer">
+                  <DownloadIcon /> Download PDF
+                </a>
+              ) : user?.id !== book.uploadedBy ? (
+                <button className="btn btn-secondary" onClick={handleRequestDownload} disabled={requestingDownload || downloadRequested}>
+                  {downloadRequested ? "✓ Request Sent" : requestingDownload ? <span className="loading-spinner" /> : <><LockIcon /> Request Download</>}
+                </button>
+              ) : (
+                <button className="btn btn-secondary" onClick={() => apiClient.setDownloadPermission(book.id, !book.downloadAllowed).then((b) => setBook((prev) => prev ? { ...prev, downloadAllowed: b.downloadAllowed } : prev))}>
+                  {book.downloadAllowed ? "Lock Download" : "Allow Download"}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Borrow Section */}
+          <div className="book-actions">
+            {activeBorrow ? (
+              <>
+                <div className="badge badge-success">
+                  <ClockIcon /> Due: {new Date(activeBorrow.dueDate).toLocaleDateString()}
+                </div>
+                <button className="btn btn-secondary" onClick={handleReturn} disabled={borrowing}>
+                  {borrowing ? <span className="loading-spinner" /> : "Return Book"}
+                </button>
+              </>
+            ) : book.availableCopies > 0 ? (
+              <div className="borrow-form">
+                <label className="form-label">Borrow for: <strong>{durationDays} day{durationDays > 1 ? "s" : ""}</strong></label>
+                <input type="range" min="1" max={book.maxBorrowDays || 21} value={durationDays} onChange={(e) => setDurationDays(Number(e.target.value))} className="form-range" />
+                <div className="range-labels"><span>1 day</span><span>{book.maxBorrowDays || 21} days</span></div>
+                <button className="btn btn-primary" onClick={handleBorrow} disabled={borrowing}>
+                  {borrowing ? <span className="loading-spinner" /> : "Borrow Book"}
+                </button>
+              </div>
+            ) : (
+              <button className="btn btn-primary" disabled>Unavailable</button>
             )}
           </div>
         </div>
@@ -1541,197 +1252,304 @@ function DashboardPage() {
   );
 }
 
+// ============================================================================
+// Login Page
+// ============================================================================
+function LoginPage() {
+  const { login, register, isAuthenticated } = useAuth();
+  const navigate = useNavigate();
+  const [isRegister, setIsRegister] = useState(false);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [formData, setFormData] = useState({ email: "", password: "", firstName: "", lastName: "", role: "student" });
+
+  useEffect(() => { if (isAuthenticated) navigate("/dashboard"); }, [isAuthenticated, navigate]);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault(); setError(""); setLoading(true);
+    try {
+      if (isRegister) await register(formData);
+      else await login({ email: formData.email, password: formData.password });
+      navigate("/dashboard");
+    } catch (err: any) { setError(err.message || "An error occurred"); }
+    finally { setLoading(false); }
+  };
+
+  return (
+    <div className="auth-container">
+      <div className="auth-card">
+        <div className="auth-header">
+          <div className="auth-logo">📚</div>
+          <h1 className="auth-title">{isRegister ? "Join EduLibrary" : "Welcome Back"}</h1>
+          <p className="auth-subtitle">{isRegister ? "Create your account to access the ELibrary" : "Sign in to your account"}</p>
+        </div>
+        {error && <div className="alert alert-error">{error}</div>}
+        <form onSubmit={handleSubmit}>
+          {isRegister && (
+            <>
+              <div className="form-row">
+                <div className="form-group"><label className="form-label">First Name</label><input type="text" className="form-input" required value={formData.firstName} onChange={(e) => setFormData({ ...formData, firstName: e.target.value })} placeholder="First name" /></div>
+                <div className="form-group"><label className="form-label">Last Name</label><input type="text" className="form-input" required value={formData.lastName} onChange={(e) => setFormData({ ...formData, lastName: e.target.value })} placeholder="Last name" /></div>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Role</label>
+                <select className="form-input" value={formData.role} onChange={(e) => setFormData({ ...formData, role: e.target.value })}>
+                  <option value="student">Student</option>
+                  <option value="teacher">Teacher</option>
+                </select>
+              </div>
+            </>
+          )}
+          <div className="form-group"><label className="form-label">Email</label><input type="email" className="form-input" required value={formData.email} onChange={(e) => setFormData({ ...formData, email: e.target.value })} placeholder="Enter your email" /></div>
+          <div className="form-group"><label className="form-label">Password</label><input type="password" className="form-input" required value={formData.password} onChange={(e) => setFormData({ ...formData, password: e.target.value })} placeholder="Enter your password" /></div>
+          <button type="submit" className="btn btn-primary btn-lg" style={{ width: "100%" }} disabled={loading}>
+            {loading ? <span className="loading-spinner" /> : isRegister ? "Create Account" : "Sign In"}
+          </button>
+        </form>
+        <div className="auth-toggle">
+          {isRegister ? "Already have an account?" : "Don't have an account?"}
+          <button className="auth-toggle-link" onClick={() => setIsRegister(!isRegister)} style={{ background: "none", border: "none", cursor: "pointer" }}>
+            {isRegister ? "Sign In" : "Sign Up"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// Chat Page — with @mention support and group rooms
+// ============================================================================
+function ChatPage() {
+  const { user } = useAuth();
+  const { connect, disconnect, emit, on, isConnected } = useSocket();
+  const [rooms] = useState<ChatRoom[]>([
+    { id: "general", name: "General Discussion", participants: [], unreadCount: 0 },
+    { id: "help", name: "Help & Support", participants: [], unreadCount: 0 },
+    { id: "teachers", name: "Teacher Lounge", participants: [], unreadCount: 0 },
+  ]);
+  const [activeRoom, setActiveRoom] = useState("general");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [newMessage, setNewMessage] = useState("");
+  const [typingUsers, setTypingUsers] = useState<string[]>([]);
+  const [mentionSuggestions, setMentionSuggestions] = useState<Book[]>([]);
+  const [showMentions, setShowMentions] = useState(false);
+  const [mentionSearch, setMentionSearch] = useState("");
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const token = apiClient.getAccessToken();
+    if (token) connect(token);
+    return () => disconnect();
+  }, [connect, disconnect]);
+
+  useEffect(() => {
+    if (!isConnected) return;
+    emit("join_room", { roomId: activeRoom });
+    const unsubMsg = on("new_message", (data: unknown) => {
+      const message = data as ChatMessage;
+      if (message.roomId === activeRoom) setMessages((prev) => [...prev, message]);
+    });
+    const unsubTyping = on("user_typing", (data: unknown) => {
+      const td = data as { userId: string; userName: string; roomId: string };
+      if (td.roomId === activeRoom && td.userId !== user?.id) {
+        setTypingUsers((prev) => prev.includes(td.userName) ? prev : [...prev, td.userName]);
+        setTimeout(() => setTypingUsers((prev) => prev.filter((u) => u !== td.userName)), 3000);
+      }
+    });
+    return () => { emit("leave_room", { roomId: activeRoom }); unsubMsg(); unsubTyping(); };
+  }, [isConnected, activeRoom, emit, on, user?.id]);
+
+  useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
+
+  // @mention autocomplete
+  useEffect(() => {
+    if (!mentionSearch) { setMentionSuggestions([]); return; }
+    const t = setTimeout(() => {
+      apiClient.getBooks({ search: mentionSearch, pageSize: 5 }).then((res) => setMentionSuggestions(res.items.filter((b) => b.bookId))).catch(() => {});
+    }, 300);
+    return () => clearTimeout(t);
+  }, [mentionSearch]);
+
+  const handleInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const val = e.target.value;
+    setNewMessage(val);
+    // Detect @mention trigger
+    const atIdx = val.lastIndexOf("@");
+    if (atIdx !== -1 && atIdx === val.length - 1 - (val.length - 1 - atIdx)) {
+      const query = val.slice(atIdx + 1);
+      if (!query.includes(" ") && query.length >= 0) {
+        setMentionSearch(query);
+        setShowMentions(true);
+        return;
+      }
+    }
+    setShowMentions(false);
+    setMentionSearch("");
+  };
+
+  const insertMention = (book: Book) => {
+    const atIdx = newMessage.lastIndexOf("@");
+    const before = newMessage.slice(0, atIdx);
+    setNewMessage(`${before}@${book.bookId} `);
+    setShowMentions(false);
+    setMentionSearch("");
+    inputRef.current?.focus();
+  };
+
+  const handleSend = (e: FormEvent) => {
+    e.preventDefault();
+    if (!newMessage.trim() || !user) return;
+    emit("send_message", { roomId: activeRoom, content: newMessage.trim(), messageType: "text" });
+    setNewMessage("");
+  };
+
+  const switchRoom = (roomId: string) => { if (roomId !== activeRoom) { setMessages([]); setActiveRoom(roomId); } };
+
+  return (
+    <div>
+      <div className="page-header">
+        <h1 className="page-title">Chat</h1>
+        <p className="page-subtitle">Connect with teachers and fellow students · type <code>@LIB-</code> to mention a book</p>
+      </div>
+      <div className="chat-container">
+        <aside className="chat-sidebar">
+          <div className="chat-sidebar-header"><h3 className="chat-sidebar-title">Rooms</h3></div>
+          <div className="chat-room-list">
+            {rooms.map((room) => (
+              <div key={room.id} className={`chat-room-item ${activeRoom === room.id ? "active" : ""}`} onClick={() => switchRoom(room.id)}>
+                <div className="chat-room-name">{room.name}</div>
+              </div>
+            ))}
+          </div>
+        </aside>
+        <div className="chat-main">
+          <div className="chat-header">
+            <div className="chat-header-info">
+              <h3>{rooms.find((r) => r.id === activeRoom)?.name}</h3>
+              <p>{isConnected ? "Connected" : "Connecting…"}</p>
+            </div>
+          </div>
+          <div className="chat-messages">
+            {messages.length === 0 ? (
+              <div className="empty-state" style={{ padding: "2rem" }}>
+                <p style={{ color: "var(--text-muted)" }}>No messages yet. Start the conversation! 💬</p>
+                <p style={{ color: "var(--text-muted)", fontSize: "0.85rem" }}>Tip: type <code>@LIB-</code> to mention a book from the library.</p>
+              </div>
+            ) : messages.map((message) => (
+              <div key={message.id} className={`message ${message.senderId === user?.id ? "sent" : "received"}`}>
+                {message.senderId !== user?.id && <div className="message-sender">{message.senderName}</div>}
+                <div className="message-content">{message.content}</div>
+                {message.bookMention && <BookMentionCard mention={message.bookMention} />}
+                <div className="message-time">{new Date(message.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div>
+              </div>
+            ))}
+            <div ref={messagesEndRef} />
+          </div>
+          {typingUsers.length > 0 && <div className="typing-indicator">{typingUsers.join(", ")} {typingUsers.length === 1 ? "is" : "are"} typing…</div>}
+          <div className="chat-input-wrapper">
+            {/* @mention dropdown */}
+            {showMentions && mentionSuggestions.length > 0 && (
+              <div className="mention-dropdown">
+                {mentionSuggestions.map((book) => (
+                  <div key={book.id} className="mention-option" onClick={() => insertMention(book)}>
+                    <span className="mention-option-id">{book.bookId}</span>
+                    <span className="mention-option-title">{book.title}</span>
+                    <span className="mention-option-author">by {book.author}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <form className="chat-input-area" onSubmit={handleSend}>
+              <input ref={inputRef} type="text" className="chat-input" placeholder="Type a message… (@LIB-XXXX to mention a book)" value={newMessage} onChange={handleInputChange} onKeyDown={() => emit("typing", { roomId: activeRoom })} disabled={!isConnected} />
+              <button type="submit" className="btn btn-primary" disabled={!isConnected || !newMessage.trim()}><SendIcon /></button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
 // Floating Chat Widget
+// ============================================================================
 function FloatingChatWidget() {
   const { user } = useAuth();
   const { connect, disconnect, emit, on, isConnected } = useSocket();
   const [isOpen, setIsOpen] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
-  const [activeRoom, setActiveRoom] = useState<string>("general");
+  const [activeRoom, setActiveRoom] = useState("general");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [newMessage, setNewMessage] = useState("");
   const [unreadCount, setUnreadCount] = useState(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-
-  const rooms = [
-    { id: "general", name: "General" },
-    { id: "help", name: "Help" },
-    { id: "teachers", name: "Teachers" },
-  ];
+  const rooms = [{ id: "general", name: "General" }, { id: "help", name: "Help" }, { id: "teachers", name: "Teachers" }];
 
   useEffect(() => {
     const token = apiClient.getAccessToken();
-    if (token) {
-      connect(token);
-    }
-
-    return () => {
-      disconnect();
-    };
+    if (token) connect(token);
+    return () => disconnect();
   }, [connect, disconnect]);
 
   useEffect(() => {
     if (!isConnected) return;
-
     emit("join_room", { roomId: activeRoom });
-
-    const unsubMessage = on("new_message", (data: unknown) => {
+    const unsub = on("new_message", (data: unknown) => {
       const message = data as ChatMessage;
       if (message.roomId === activeRoom) {
         setMessages((prev) => [...prev, message]);
-        if (!isOpen && message.senderId !== user?.id) {
-          setUnreadCount((prev) => prev + 1);
-        }
+        if (!isOpen && message.senderId !== user?.id) setUnreadCount((p) => p + 1);
       }
     });
-
-    return () => {
-      emit("leave_room", { roomId: activeRoom });
-      unsubMessage();
-    };
+    return () => { emit("leave_room", { roomId: activeRoom }); unsub(); };
   }, [isConnected, activeRoom, emit, on, isOpen, user?.id]);
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
 
-  const handleSendMessage = (e: FormEvent) => {
+  const handleSend = (e: FormEvent) => {
     e.preventDefault();
     if (!newMessage.trim() || !user) return;
-
-    emit("send_message", {
-      roomId: activeRoom,
-      content: newMessage.trim(),
-    });
-
+    emit("send_message", { roomId: activeRoom, content: newMessage.trim(), messageType: "text" });
     setNewMessage("");
-  };
-
-  const toggleChat = () => {
-    setIsOpen(!isOpen);
-    setIsMinimized(false);
-    if (!isOpen) {
-      setUnreadCount(0);
-    }
-  };
-
-  const switchRoom = (roomId: string) => {
-    if (roomId !== activeRoom) {
-      setMessages([]);
-      setActiveRoom(roomId);
-    }
   };
 
   return (
     <div className="floating-chat">
-      {/* Chat Button */}
-      <button
-        className={`chat-fab ${isOpen ? "active" : ""}`}
-        onClick={toggleChat}
-        aria-label="Toggle chat"
-      >
-        {isOpen ? (
-          <CloseIcon />
-        ) : (
-          <>
-            <ChatIcon />
-            {unreadCount > 0 && (
-              <span className="chat-fab-badge">
-                {unreadCount > 9 ? "9+" : unreadCount}
-              </span>
-            )}
-          </>
-        )}
+      <button className={`chat-fab ${isOpen ? "active" : ""}`} onClick={() => { setIsOpen(!isOpen); setIsMinimized(false); if (!isOpen) setUnreadCount(0); }} aria-label="Toggle chat">
+        {isOpen ? <CloseIcon /> : <>{<ChatIcon />}{unreadCount > 0 && <span className="chat-fab-badge">{unreadCount > 9 ? "9+" : unreadCount}</span>}</>}
       </button>
-
-      {/* Chat Panel */}
       {isOpen && (
         <div className={`chat-widget ${isMinimized ? "minimized" : ""}`}>
           <div className="chat-widget-header">
-            <div className="chat-widget-title">
-              <ChatIcon />
-              <span>Chat</span>
-              <span
-                className={`connection-status ${isConnected ? "connected" : ""}`}
-              >
-                {isConnected ? "●" : "○"}
-              </span>
-            </div>
-            <div className="chat-widget-actions">
-              <button
-                className="widget-action-btn"
-                onClick={() => setIsMinimized(!isMinimized)}
-                aria-label={isMinimized ? "Expand" : "Minimize"}
-              >
-                <MinimizeIcon />
-              </button>
-            </div>
+            <div className="chat-widget-title"><ChatIcon /><span>Chat</span><span className={`connection-status ${isConnected ? "connected" : ""}`}>{isConnected ? "●" : "○"}</span></div>
+            <div className="chat-widget-actions"><button className="widget-action-btn" onClick={() => setIsMinimized(!isMinimized)}><MinimizeIcon /></button></div>
           </div>
-
           {!isMinimized && (
             <>
-              {/* Room Tabs */}
               <div className="chat-widget-tabs">
-                {rooms.map((room) => (
-                  <button
-                    key={room.id}
-                    className={`chat-tab ${activeRoom === room.id ? "active" : ""}`}
-                    onClick={() => switchRoom(room.id)}
-                  >
-                    {room.name}
-                  </button>
-                ))}
+                {rooms.map((room) => <button key={room.id} className={`chat-tab ${activeRoom === room.id ? "active" : ""}`} onClick={() => { setMessages([]); setActiveRoom(room.id); }}>{room.name}</button>)}
               </div>
-
-              {/* Messages */}
               <div className="chat-widget-messages">
-                {messages.length === 0 ? (
-                  <div className="chat-widget-empty">
-                    <p>No messages yet</p>
-                    <p>Start the conversation!</p>
-                  </div>
-                ) : (
-                  messages.map((message) => (
-                    <div
-                      key={message.id}
-                      className={`widget-message ${message.senderId === user?.id ? "sent" : "received"}`}
-                    >
-                      {message.senderId !== user?.id && (
-                        <div className="widget-message-sender">
-                          {message.senderName}
+                {messages.length === 0 ? <div className="chat-widget-empty"><p>No messages yet</p></div>
+                  : messages.map((message) => (
+                    <div key={message.id} className={`widget-message ${message.senderId === user?.id ? "sent" : "received"}`}>
+                      {message.senderId !== user?.id && <div className="widget-message-sender">{message.senderName}</div>}
+                      <div className="widget-message-content">{message.content}</div>
+                      {message.bookMention && (
+                        <div className="widget-book-mention">
+                          <span>📖 {message.bookMention.title}</span>
                         </div>
                       )}
-                      <div className="widget-message-content">
-                        {message.content}
-                      </div>
-                      <div className="widget-message-time">
-                        {new Date(message.timestamp).toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                      </div>
+                      <div className="widget-message-time">{new Date(message.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div>
                     </div>
-                  ))
-                )}
+                  ))}
                 <div ref={messagesEndRef} />
               </div>
-
-              {/* Input */}
-              <form className="chat-widget-input" onSubmit={handleSendMessage}>
-                <input
-                  type="text"
-                  placeholder="Type a message..."
-                  value={newMessage}
-                  onChange={(e) => setNewMessage(e.target.value)}
-                  disabled={!isConnected}
-                />
-                <button
-                  type="submit"
-                  disabled={!isConnected || !newMessage.trim()}
-                  aria-label="Send message"
-                >
-                  <SendIcon />
-                </button>
+              <form className="chat-widget-input" onSubmit={handleSend}>
+                <input type="text" placeholder="Type a message…" value={newMessage} onChange={(e) => setNewMessage(e.target.value)} disabled={!isConnected} />
+                <button type="submit" disabled={!isConnected || !newMessage.trim()}><SendIcon /></button>
               </form>
             </>
           )}
@@ -1741,269 +1559,77 @@ function FloatingChatWidget() {
   );
 }
 
-// Chat Page (Full Page Version)
-function ChatPage() {
-  const { user } = useAuth();
-  const { connect, disconnect, emit, on, isConnected } = useSocket();
-  const [rooms] = useState<ChatRoom[]>([
-    {
-      id: "general",
-      name: "General Discussion",
-      participants: [],
-      unreadCount: 0,
-    },
-    { id: "help", name: "Help & Support", participants: [], unreadCount: 0 },
-    {
-      id: "teachers",
-      name: "Teacher Lounge",
-      participants: [],
-      unreadCount: 0,
-    },
-  ]);
-  const [activeRoom, setActiveRoom] = useState<string>("general");
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [newMessage, setNewMessage] = useState("");
-  const [typingUsers, setTypingUsers] = useState<string[]>([]);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    const token = apiClient.getAccessToken();
-    if (token) {
-      connect(token);
-    }
-
-    return () => {
-      disconnect();
-    };
-  }, [connect, disconnect]);
-
-  useEffect(() => {
-    if (!isConnected) return;
-
-    emit("join_room", { roomId: activeRoom });
-
-    const unsubMessage = on("new_message", (data: unknown) => {
-      const message = data as ChatMessage;
-      if (message.roomId === activeRoom) {
-        setMessages((prev) => [...prev, message]);
-      }
-    });
-
-    const unsubTyping = on("user_typing", (data: unknown) => {
-      const typingData = data as {
-        userId: string;
-        userName: string;
-        roomId: string;
-      };
-      if (typingData.roomId === activeRoom && typingData.userId !== user?.id) {
-        setTypingUsers((prev) =>
-          prev.includes(typingData.userName)
-            ? prev
-            : [...prev, typingData.userName],
-        );
-        setTimeout(() => {
-          setTypingUsers((prev) =>
-            prev.filter((u) => u !== typingData.userName),
-          );
-        }, 3000);
-      }
-    });
-
-    return () => {
-      emit("leave_room", { roomId: activeRoom });
-      unsubMessage();
-      unsubTyping();
-    };
-  }, [isConnected, activeRoom, emit, on, user?.id]);
-
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
-
-  const handleSendMessage = (e: FormEvent) => {
-    e.preventDefault();
-    if (!newMessage.trim() || !user) return;
-
-    emit("send_message", {
-      roomId: activeRoom,
-      content: newMessage.trim(),
-    });
-
-    setNewMessage("");
-  };
-
-  const handleTyping = () => {
-    emit("typing", { roomId: activeRoom });
-
-    if (typingTimeoutRef.current) {
-      clearTimeout(typingTimeoutRef.current);
-    }
-
-    typingTimeoutRef.current = setTimeout(() => {
-      // Stop typing indicator
-    }, 2000);
-  };
-
-  const switchRoom = (roomId: string) => {
-    if (roomId !== activeRoom) {
-      setMessages([]);
-      setActiveRoom(roomId);
-    }
-  };
+// ============================================================================
+// Layout
+// ============================================================================
+function Layout({ children }: { children: ReactNode }) {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [showDropdown, setShowDropdown] = useState(false);
+  const getInitials = (f: string, l: string) => `${f[0]}${l[0]}`.toUpperCase();
 
   return (
-    <div>
-      <div className="page-header">
-        <h1 className="page-title">Chat</h1>
-        <p className="page-subtitle">
-          Connect with teachers and fellow students
-        </p>
-      </div>
-
-      <div className="chat-container">
-        <aside className="chat-sidebar">
-          <div className="chat-sidebar-header">
-            <h3 className="chat-sidebar-title">Chat Rooms</h3>
-          </div>
-          <div className="chat-room-list">
-            {rooms.map((room) => (
-              <div
-                key={room.id}
-                className={`chat-room-item ${activeRoom === room.id ? "active" : ""}`}
-                onClick={() => switchRoom(room.id)}
-              >
-                <div className="chat-room-name">{room.name}</div>
-                {room.lastMessage && (
-                  <div className="chat-room-preview">
-                    {room.lastMessage.content}
-                  </div>
-                )}
-                {room.unreadCount > 0 && (
-                  <span className="chat-room-unread">{room.unreadCount}</span>
-                )}
-              </div>
-            ))}
-          </div>
-        </aside>
-
-        <div className="chat-main">
-          <div className="chat-header">
-            <div className="chat-header-info">
-              <h3>{rooms.find((r) => r.id === activeRoom)?.name}</h3>
-              <p>{isConnected ? "Connected" : "Connecting..."}</p>
-            </div>
-          </div>
-
-          <div className="chat-messages">
-            {messages.length === 0 ? (
-              <div className="empty-state" style={{ padding: "2rem" }}>
-                <p style={{ color: "var(--text-muted)" }}>
-                  No messages yet. Start the conversation!
-                </p>
-              </div>
-            ) : (
-              messages.map((message) => (
-                <div
-                  key={message.id}
-                  className={`message ${message.senderId === user?.id ? "sent" : "received"}`}
-                >
-                  {message.senderId !== user?.id && (
-                    <div className="message-sender">{message.senderName}</div>
-                  )}
-                  <div className="message-content">{message.content}</div>
-                  <div className="message-time">
-                    {new Date(message.timestamp).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </div>
+    <div className="app-layout">
+      <nav className="navbar">
+        <div className="navbar-content">
+          <Link to="/dashboard" className="navbar-brand"><BookIcon />EduLibrary</Link>
+          <div className="navbar-links">
+            <Link to="/dashboard" className={`nav-link ${location.pathname === "/dashboard" ? "active" : ""}`}><DashboardIcon /> Dashboard</Link>
+            <Link to="/library" className={`nav-link ${location.pathname.startsWith("/library") ? "active" : ""}`}><BookIcon /> Library</Link>
+            <Link to="/books" className={`nav-link ${location.pathname.startsWith("/book") && !location.pathname.startsWith("/books/") ? "active" : location.pathname === "/books" ? "active" : ""}`}><BookIcon /> Books</Link>
+            <Link to="/upload" className={`nav-link ${location.pathname === "/upload" ? "active" : ""}`}><UploadIcon /> Upload</Link>
+            <Link to="/chat" className={`nav-link ${location.pathname === "/chat" ? "active" : ""}`}><ChatIcon /> Chat</Link>
+            {user && (
+              <div className="user-menu">
+                <div className="user-menu-trigger" onClick={() => setShowDropdown(!showDropdown)}>
+                  <div className="user-avatar">{getInitials(user.firstName, user.lastName)}</div>
+                  <div className="user-info"><div className="user-name">{user.firstName} {user.lastName}</div><div className="user-role">{user.role}</div></div>
                 </div>
-              ))
+                {showDropdown && (
+                  <div className="user-dropdown">
+                    <Link to="/permissions" className="user-dropdown-item" onClick={() => setShowDropdown(false)}>🔔 Download Requests</Link>
+                    <button className="user-dropdown-item danger" onClick={() => { logout(); navigate("/login"); }}><LogoutIcon /> Logout</button>
+                  </div>
+                )}
+              </div>
             )}
-            <div ref={messagesEndRef} />
           </div>
-
-          {typingUsers.length > 0 && (
-            <div className="typing-indicator">
-              {typingUsers.join(", ")} {typingUsers.length === 1 ? "is" : "are"}{" "}
-              typing...
-            </div>
-          )}
-
-          <form className="chat-input-area" onSubmit={handleSendMessage}>
-            <input
-              type="text"
-              className="chat-input"
-              placeholder="Type a message..."
-              value={newMessage}
-              onChange={(e) => setNewMessage(e.target.value)}
-              onKeyDown={handleTyping}
-              disabled={!isConnected}
-            />
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={!isConnected || !newMessage.trim()}
-            >
-              <SendIcon />
-            </button>
-          </form>
         </div>
-      </div>
+      </nav>
+      <main className="main-content">{children}</main>
+      <footer className="footer"><p>© 2024 EduLibrary. Built for students and teachers.</p></footer>
+      <FloatingChatWidget />
     </div>
   );
 }
 
+function ProtectedRoute({ children }: { children: ReactNode }) {
+  const { isAuthenticated, isLoading } = useAuth();
+  if (isLoading) return <div className="loading-overlay"><div className="loading-content"><div className="loading-spinner" /><p>Loading…</p></div></div>;
+  if (!isAuthenticated) return <Navigate to="/login" replace />;
+  return <>{children}</>;
+}
+
 // ============================================================================
-// App Component
+// App
 // ============================================================================
 function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
+        {/* Load PDF.js from CDN */}
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" />
         <Routes>
           <Route path="/login" element={<LoginPage />} />
-          <Route
-            path="/dashboard"
-            element={
-              <ProtectedRoute>
-                <Layout>
-                  <DashboardPage />
-                </Layout>
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/books"
-            element={
-              <ProtectedRoute>
-                <Layout>
-                  <BooksPage />
-                </Layout>
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/books/:id"
-            element={
-              <ProtectedRoute>
-                <Layout>
-                  <BookDetailPage />
-                </Layout>
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/chat"
-            element={
-              <ProtectedRoute>
-                <Layout>
-                  <ChatPage />
-                </Layout>
-              </ProtectedRoute>
-            }
-          />
+          <Route path="/dashboard" element={<ProtectedRoute><Layout><DashboardPage /></Layout></ProtectedRoute>} />
+          <Route path="/library" element={<ProtectedRoute><Layout><LibraryPage /></Layout></ProtectedRoute>} />
+          <Route path="/library/:bookId/read" element={<ProtectedRoute><PDFReaderPage /></ProtectedRoute>} />
+          <Route path="/upload" element={<ProtectedRoute><Layout><UploadPage /></Layout></ProtectedRoute>} />
+          <Route path="/permissions" element={<ProtectedRoute><Layout><PermissionsPage /></Layout></ProtectedRoute>} />
+          <Route path="/books" element={<ProtectedRoute><Layout><BooksPage /></Layout></ProtectedRoute>} />
+          <Route path="/books/:id" element={<ProtectedRoute><Layout><BookDetailPage /></Layout></ProtectedRoute>} />
+          <Route path="/chat" element={<ProtectedRoute><Layout><ChatPage /></Layout></ProtectedRoute>} />
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>
       </AuthProvider>

@@ -9,6 +9,15 @@ export const typeDefs = `#graphql
     availableCopies: Int!
     description: String
     tags: [String!]
+    # ELibrary PDF fields
+    bookId: String!
+    pdfUrl: String
+    uploadedBy: String!
+    downloadAllowed: Boolean!
+    fileSize: Int
+    pageCount: Int
+    uploadedAt: String
+    maxBorrowDays: Int!
   }
 
   type BorrowRecord {
@@ -20,6 +29,21 @@ export const typeDefs = `#graphql
     dueDate: String!
     returnDate: String
     status: String!
+    durationDays: Int!
+    autoExpired: Boolean!
+    # Computed: milliseconds remaining until due
+    msRemaining: Float
+  }
+
+  type DownloadRequest {
+    id: ID!
+    bookId: ID!
+    book: Book
+    requesterId: String!
+    uploaderId: String!
+    status: String!
+    createdAt: String!
+    respondedAt: String
   }
 
   type PaginationMeta {
@@ -48,14 +72,39 @@ export const typeDefs = `#graphql
       category: String
       search: String
     ): PaginatedBooks!
-    
+
     book(id: ID!): Book
-    
+    bookByBookId(bookId: String!): Book
+
     myBorrows(page: Int, limit: Int): PaginatedBorrows!
+    # Active (non-expired) borrows for dashboard
+    myActiveBorrows: [BorrowRecord!]!
+
+    # Download permission queries
+    myDownloadRequests: [DownloadRequest!]!
+    pendingDownloadRequests: [DownloadRequest!]!
   }
 
   type Mutation {
-    borrowBook(bookId: ID!): BorrowRecord!
+    # Book upload creates the Book record; actual file is uploaded via REST /upload
+    createBook(
+      title: String!
+      author: String!
+      category: String!
+      description: String
+      isbn: String
+      maxBorrowDays: Int
+    ): Book!
+
+    # Toggle download permission (uploader only)
+    setDownloadPermission(bookId: ID!, allowed: Boolean!): Book!
+
+    # Borrow a PDF for 1 to 21 days (student chosen)
+    borrowBook(bookId: ID!, durationDays: Int!): BorrowRecord!
     returnBook(borrowId: ID!): BorrowRecord!
+
+    # Download permission flow
+    requestDownload(bookId: ID!): DownloadRequest!
+    respondDownload(requestId: ID!, approve: Boolean!): DownloadRequest!
   }
 `;

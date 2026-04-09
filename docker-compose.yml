@@ -1,0 +1,110 @@
+volumes:
+  mongo_data:
+  pdf_uploads:       # Persists uploaded PDFs across container restarts
+
+services:
+  # ── MongoDB ────────────────────────────────────────────────────────────────
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ── Auth ────────────────────────────────────────────────────────────────────
+  auth:
+    build:
+      context: .                          # project root = build context
+      dockerfile: services/auth/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    env_file: .env
+    environment:
+      - NODE_ENV=production
+      - AUTH_PORT=3001
+      - MONGODB_URI=mongodb://mongo:27017/edulibrary_auth
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  # ── Core (GraphQL + PDF upload + Borrow cron) ──────────────────────────────
+  core:
+    build:
+      context: .
+      dockerfile: services/core/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "3002:3002"
+    env_file: .env
+    environment:
+      - NODE_ENV=production
+      - CORE_PORT=3002
+      - CORE_MONGO_URI=mongodb://mongo:27017/edulibrary_core
+      - PDF_UPLOAD_DIR=/app/uploads
+      - CORE_PUBLIC_URL=http://localhost:3002
+    volumes:
+      - pdf_uploads:/app/uploads          # PDF files persist here
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  # ── Chat (Socket.IO + @mention) ─────────────────────────────────────────────
+  chat:
+    build:
+      context: .
+      dockerfile: services/chat/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "3003:3003"
+    env_file: .env
+    environment:
+      - NODE_ENV=production
+      - CHAT_PORT=3003
+      - MONGODB_URI=mongodb://mongo:27017/edulibrary_chat
+      - CORE_MONGO_URI=mongodb://mongo:27017/edulibrary_core
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  # ── Gateway ─────────────────────────────────────────────────────────────────
+  gateway:
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file: .env
+    environment:
+      - NODE_ENV=production
+      - GATEWAY_PORT=3000
+      - AUTH_SERVICE_URL=http://auth:3001
+      - CORE_SERVICE_URL=http://core:3002
+      - CHAT_SERVICE_URL=http://chat:3003
+      - ALLOWED_ORIGINS=http://localhost:5173
+    depends_on:
+      - auth
+      - core
+      - chat
+
+  # ── Client (Vite → nginx) ───────────────────────────────────────────────────
+  client:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: http://localhost:3000
+        VITE_WS_URL: http://localhost:3003
+    restart: unless-stopped
+    ports:
+      - "5173:80"
+    depends_on:
+      - gateway

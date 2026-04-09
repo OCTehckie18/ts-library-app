@@ -151,6 +151,7 @@ app.use(
       "/api/auth/oauth",
       "/api/webhooks",
       "/health",
+      "/api/upload", // multipart PDF upload — browser origin protection applies
     ],
   }),
 );
@@ -245,6 +246,21 @@ app.use(
 
 // GraphQL endpoint
 app.use("/graphql", optionalAuth, createServiceProxy(CORE_SERVICE_URL));
+
+// PDF Upload endpoint — authenticated, multipart passthrough
+// Must skip body parsing (raw stream passed directly to core service)
+app.use(
+  "/api/upload",
+  authenticate,
+  createServiceProxy(CORE_SERVICE_URL, { "^/api/upload": "/upload" }),
+);
+
+// Serve uploaded PDFs (read-only, optional auth for access control)
+app.use(
+  "/uploads",
+  optionalAuth,
+  createServiceProxy(CORE_SERVICE_URL),
+);
 
 // Chat Service Routes
 app.use(

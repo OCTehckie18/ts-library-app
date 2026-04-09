@@ -1,11 +1,9 @@
 import { config } from "dotenv";
 import { join } from "path";
 
-// Load .env from project root (2 levels up from services/chat)
 config({ path: join(process.cwd(), "../..", ".env") });
 
 import express, { Request, Response } from "express";
-
 import { createServer } from "http";
 import { Server, Socket } from "socket.io";
 import mongoose, { Schema, Document } from "mongoose";
@@ -23,6 +21,8 @@ import {
 const PORT = process.env.CHAT_PORT ?? 3003;
 const MONGODB_URI =
   process.env.MONGODB_URI ?? "mongodb://localhost:27017/edulibrary";
+const CORE_MONGO_URI =
+  process.env.CORE_MONGO_URI ?? "mongodb://localhost:27017/edulibrary_core";
 
 // Read JWT secret lazily to ensure dotenv has loaded
 function getJwtAccessSecret(): string {
@@ -34,8 +34,21 @@ function getJwtAccessSecret(): string {
 // ============================================================================
 
 // ChatMessage Model
+export interface IBookMentionEmbed {
+  bookId: string;
+  bookMongoId: string;
+  title: string;
+  author: string;
+  category: string;
+  pdfUrl?: string;
+}
+
+// IChatMessage from shared doesn't include group-chat fields — extend locally
 export interface IChatMessageDocument
-  extends Omit<IChatMessage, "_id">, Document {}
+  extends Omit<IChatMessage, "_id">, Document {
+  roomId?: string;
+  bookMention?: IBookMentionEmbed | null;
+}
 
 const chatMessageSchema = new Schema<IChatMessageDocument>(
   {
@@ -54,6 +67,20 @@ const chatMessageSchema = new Schema<IChatMessageDocument>(
         return this.messageType === "book_recommendation";
       },
     },
+    // roomId for group chats
+    roomId: { type: String, index: true },
+    // Embedded book mention card (populated from @LIB-XXXX)
+    bookMention: {
+      type: {
+        bookId: String,
+        bookMongoId: String,
+        title: String,
+        author: String,
+        category: String,
+        pdfUrl: String,
+      },
+      default: null,
+    },
     readAt: { type: Date, default: null },
   },
   { timestamps: { createdAt: true, updatedAt: false } },
@@ -61,6 +88,7 @@ const chatMessageSchema = new Schema<IChatMessageDocument>(
 
 chatMessageSchema.index({ senderId: 1, receiverId: 1, createdAt: -1 });
 chatMessageSchema.index({ receiverId: 1, readAt: 1 });
+chatMessageSchema.index({ roomId: 1, createdAt: -1 });
 
 const ChatMessage = mongoose.model<IChatMessageDocument>(
   "ChatMessage",
@@ -126,6 +154,53 @@ const ChatRoom = mongoose.model<IChatRoomDocument, IChatRoomModel>(
   "ChatRoom",
   chatRoomSchema,
 );
+
+// ============================================================================
+// Core DB connection (read-only) for @mention book lookups
+// ============================================================================
+const BOOK_MENTION_REGEX = /@(LIB-[A-Z0-9]{6})/gi;
+
+// Lightweight Book schema — just what we need for mention cards
+const coreMongo = mongoose.createConnection(CORE_MONGO_URI);
+const MentionBook = coreMongo.model(
+  "Book",
+  new mongoose.Schema(
+    {
+      bookId: String,
+      title: String,
+      author: String,
+      category: String,
+      pdfUrl: String,
+    },
+    { collection: "books" }
+  )
+);
+
+async function resolveBookMention(
+  content: string
+): Promise<IBookMentionEmbed | null> {
+  const match = BOOK_MENTION_REGEX.exec(content);
+  BOOK_MENTION_REGEX.lastIndex = 0; // reset stateful regex
+  if (!match) return null;
+  const bookId = match[1];
+  try {
+    const book = await MentionBook.findOne({ bookId }).lean();
+    if (!book) return null;
+    const result: IBookMentionEmbed = {
+      bookId: book.bookId as string,
+      bookMongoId: (book as any)._id.toString(),
+      title: book.title as string,
+      author: book.author as string,
+      category: book.category as string,
+    };
+    // Only set pdfUrl when it actually exists (satisfies exactOptionalPropertyTypes)
+    const rawPdfUrl = book.pdfUrl as string | undefined;
+    if (rawPdfUrl) result.pdfUrl = rawPdfUrl;
+    return result;
+  } catch {
+    return null;
+  }
+}
 
 // ============================================================================
 // Socket Authentication Middleware
@@ -234,7 +309,8 @@ setInterval(cleanupRateLimitMap, 60000);
 // Socket Event Handlers
 // ============================================================================
 interface JoinRoomPayload {
-  participantId: string;
+  participantId?: string;  // DM
+  roomId?: string;         // group room (general, help, teachers, etc.)
 }
 
 interface SendMessagePayload {
@@ -257,7 +333,7 @@ interface MarkReadPayload {
 function registerChatHandlers(io: Server, socket: AuthenticatedSocket): void {
   const userId = socket.user.userId;
 
-  // Join a chat room
+  // Join a chat room (DM or group)
   socket.on(
     "join_room",
     async (
@@ -269,13 +345,29 @@ function registerChatHandlers(io: Server, socket: AuthenticatedSocket): void {
       }) => void,
     ) => {
       try {
-        const { participantId } = payload;
-
-        if (!participantId) {
-          callback?.({ success: false, error: "Participant ID required" });
+        // Group room — just join the named room directly
+        if (payload.roomId && !payload.participantId) {
+          await socket.join(payload.roomId);
+          socket
+            .to(payload.roomId)
+            .emit("user_joined", {
+              userId,
+              roomId: payload.roomId,
+              timestamp: new Date(),
+            });
+          callback?.({ success: true, roomId: payload.roomId });
           return;
         }
 
+        // DM room
+        const { participantId } = payload;
+        if (!participantId) {
+          callback?.({
+            success: false,
+            error: "participantId or roomId required",
+          });
+          return;
+        }
         if (participantId === userId) {
           callback?.({
             success: false,
@@ -288,7 +380,7 @@ function registerChatHandlers(io: Server, socket: AuthenticatedSocket): void {
         const roomId = room._id.toString();
 
         await socket.join(roomId);
-        console.log(`User ${userId} joined room ${roomId}`);
+        console.log(`User ${userId} joined DM room ${roomId}`);
 
         socket
           .to(roomId)
@@ -328,7 +420,7 @@ function registerChatHandlers(io: Server, socket: AuthenticatedSocket): void {
     },
   );
 
-  // Send a message
+  // Send a message (DM or group, with @bookID mention resolution)
   socket.on(
     "send_message",
     async (
@@ -364,21 +456,33 @@ function registerChatHandlers(io: Server, socket: AuthenticatedSocket): void {
           return;
         }
 
-        const room = await ChatRoom.findById(roomId);
-        if (!room) {
-          callback?.({ success: false, error: "Room not found" });
-          return;
+        // ── Determine if this is a group room or DM ───────────────────────
+        const isGroupRoom = !mongoose.Types.ObjectId.isValid(roomId);
+
+        let receiverId: string;
+        let room: any = null;
+
+        if (isGroupRoom) {
+          // Group rooms use the roomId string directly (e.g. "general")
+          receiverId = roomId;
+        } else {
+          room = await ChatRoom.findById(roomId);
+          if (!room) {
+            callback?.({ success: false, error: "Room not found" });
+            return;
+          }
+          if (!room.participants.includes(userId)) {
+            callback?.({
+              success: false,
+              error: "Not a participant of this room",
+            });
+            return;
+          }
+          receiverId = room.participants.find((p: string) => p !== userId)!;
         }
 
-        if (!room.participants.includes(userId)) {
-          callback?.({
-            success: false,
-            error: "Not a participant of this room",
-          });
-          return;
-        }
-
-        const receiverId = room.participants.find((p) => p !== userId)!;
+        // ── Resolve @bookID mention ───────────────────────────────────────
+        const bookMention = await resolveBookMention(content);
 
         const message = await ChatMessage.create({
           senderId: userId,
@@ -386,21 +490,22 @@ function registerChatHandlers(io: Server, socket: AuthenticatedSocket): void {
           content,
           messageType: messageType || "text",
           bookId,
+          roomId,
+          bookMention: bookMention ?? undefined,
         });
 
-        const updateData: any = {
-          _id: message._id.toString(),
-          senderId: message.senderId,
-          receiverId: message.receiverId,
-          content: message.content,
-          messageType: message.messageType,
-          createdAt: message.createdAt,
-        };
-        if (message.bookId) {
-          updateData.bookId = message.bookId;
+        if (!isGroupRoom && room) {
+          const updateData: any = {
+            _id: message._id.toString(),
+            senderId: message.senderId,
+            receiverId: message.receiverId,
+            content: message.content,
+            messageType: message.messageType,
+            createdAt: message.createdAt,
+          };
+          if (message.bookId) updateData.bookId = message.bookId;
+          await ChatRoom.updateLastMessage(roomId, updateData);
         }
-
-        await ChatRoom.updateLastMessage(roomId, updateData);
 
         const messageData: any = {
           _id: message._id.toString(),
@@ -411,9 +516,8 @@ function registerChatHandlers(io: Server, socket: AuthenticatedSocket): void {
           createdAt: message.createdAt,
           roomId,
         };
-        if (message.bookId) {
-          messageData.bookId = message.bookId;
-        }
+        if (message.bookId) messageData.bookId = message.bookId;
+        if (bookMention) messageData.bookMention = bookMention;
 
         io.to(roomId).emit("new_message", messageData);
         console.log(`Message sent in room ${roomId} by ${userId}`);

@@ -44,9 +44,7 @@ function cacheUser(userId: string, user: any): void {
   userCache.set(userId, { user, expiresAt: Date.now() + USER_CACHE_TTL });
 }
 
-function invalidateUserCache(userId: string): void {
-  userCache.delete(userId);
-}
+
 
 export class AuthController {
   /**
