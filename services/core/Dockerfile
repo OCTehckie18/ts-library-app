@@ -30,6 +30,7 @@ RUN mkdir -p /app/uploads && chown -R node:node /app
 
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/shared/dist ./shared/dist
+COPY --from=builder /app/shared/package.json ./shared/package.json
 COPY --from=builder /app/services/core/dist ./dist
 COPY --from=builder /app/services/core/package.json ./package.json
 

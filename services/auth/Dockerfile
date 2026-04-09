@@ -23,6 +23,7 @@ WORKDIR /app
 
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/shared/dist ./shared/dist
+COPY --from=builder /app/shared/package.json ./shared/package.json
 COPY --from=builder /app/services/auth/dist ./dist
 COPY --from=builder /app/services/auth/package.json ./package.json
 
