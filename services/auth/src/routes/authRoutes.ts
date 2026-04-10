@@ -12,6 +12,8 @@ router.post("/logout", AuthController.logout);
 
 // To get current user details
 router.get("/me", AuthController.getCurrentUser);
+// To get all registered users (for chat/DMs)
+router.get("/users", AuthController.getUsers);
 
 // Google OAuth routes
 router.get("/google", passport.authenticate("google"));

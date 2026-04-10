@@ -1,123 +1,76 @@
 # EduLibrary Client
 
-A dark mode React client for the EduLibrary digital library management system.
+A premium, feature-rich React application providing a modern interface for the EduLibrary ecosystem.
 
-## Features
+## 🚀 Key Features
 
-- 📚 **Book Management**: Browse, search, and filter books by category
-- 🔐 **Authentication**: Login/Register with JWT-based auth
-- 📖 **Borrowing System**: Borrow and return books
-- 💬 **Real-time Chat**: Socket.IO-powered chat with teachers and students
-- 🌙 **Dark Mode**: Beautiful dark theme with purple/blue accents
+- 📚 **Library Dashboard**: Interactive browsing with search, pagination, and category filters.
+- 💬 **Unified Chat System**: 
+  - **Shared WebSocket**: A persistent connection shared across all components via `SocketProvider`.
+  - **Floating Action Button**: A real-time chat widget accessible from every page with unread counters.
+  - **AI Integration**: Direct access to `Meta AI` (Groq) for book recommendations and help.
+  - **Direct Messaging**: Switch between global discussion rooms and private user DMs.
+- 🔐 **Secure Authentication**: JWT-based session management with automatic token inclusion for all API calls.
+- 🌙 **Modern Aesthetics**: A high-end dark mode design using HSL color tokens and glassmorphism.
 
-## Tech Stack
+## 🛠 Tech Stack
 
-- React 19 with TypeScript
-- React Router DOM v7
-- Socket.IO Client
-- Vite
+- **Framework**: React 19 + TypeScript
+- **Styling**: Vanilla CSS (Standard naming conventions)
+- **Networking**: 
+  - **Socket.IO Client**: Real-time event handling.
+  - **Typed API Client**: Custom fetch wrapper for REST and GraphQL.
+- **Routing**: React Router 7.
 
-## Getting Started
+## 📁 Internal Architecture
+
+The client is designed as a modular SPA, currently leveraging a high-performance single-file structure for core logic to minimize bundle fragmentation during rapid development.
+
+- `src/App.tsx`: Contains the core Application logic, Routes, and primary Context Providers.
+  - `AuthProvider`: Manages user sessions and login/logout state.
+  - `SocketProvider`: Manages the global WebSocket connection and event buffering.
+- `src/index.css`: The central design system containing the theme variables and component styles.
+
+## ⚙️ Getting Started
 
 ### Prerequisites
 
 - Node.js 18+
-- npm or yarn
+- The EduLibrary backend services (Gateway, Auth, Core, Chat) running on their respective ports.
 
 ### Installation
 
-1. **Run the setup script** (creates directories and modular files):
+1.  **Install dependencies**:
+    ```bash
+    npm install
+    ```
 
-   ```bash
-   node setup.js
-   ```
+2.  **Environment Configuration**:
+    Create a `.env` file in the `client/` directory:
+    ```env
+    VITE_API_URL=http://localhost:3000
+    VITE_WS_URL=http://localhost:3003
+    ```
 
-2. **Install dependencies**:
+3.  **Start Development Server**:
+    ```bash
+    npm run dev
+    ```
 
-   ```bash
-   npm install
-   ```
+## 🎨 Professional Design System
 
-3. **Configure environment** (optional):
+The application uses a curated dark mode palette:
+- **Primary Color**: `hsl(260, 80%, 65%)` (Vibrant Purple)
+- **Background**: `hsl(240, 15%, 5%)` (Obsidian)
+- **Surface**: `hsl(240, 10%, 12%)` (Deep Gray)
 
-   ```bash
-   cp .env.example .env
-   ```
+To maintain consistent styling, use the predefined classes in `index.css`:
+- `.card`: For content containers.
+- `.btn-primary`: For primary actions.
+- `.badge`: For status indicators (Success, Warning, Error).
 
-   Edit `.env` to set:
-   - `VITE_API_URL` - Backend API URL (default: http://localhost:3000)
-   - `VITE_WS_URL` - WebSocket URL for chat (default: http://localhost:3003)
+## 📝 Scripts
 
-4. **Start development server**:
-   ```bash
-   npm run dev
-   ```
-
-## Project Structure
-
-```
-src/
-├── api/
-│   └── client.ts          # Typed API client with auth
-├── context/
-│   └── AuthContext.tsx    # Auth state management
-├── hooks/
-│   ├── useAuth.ts         # Auth hook re-export
-│   └── useSocket.ts       # Socket.IO hook
-├── pages/                  # (Available for refactoring)
-├── components/            # (Available for refactoring)
-├── types/
-│   └── index.ts           # TypeScript interfaces
-├── App.tsx                # Main app with all components
-├── main.tsx               # Entry point
-└── index.css              # Dark mode styles
-```
-
-## API Endpoints
-
-### REST API (via gateway on port 3000)
-
-- `POST /api/auth/register` - Register new user
-- `POST /api/auth/login` - Login and get tokens
-- `POST /api/auth/refresh` - Refresh access token
-- `GET /api/auth/me` - Get current user info (requires auth)
-
-### GraphQL (on /graphql)
-
-- `books` - List books with pagination and filters
-- `book(id)` - Get single book details
-- `myBorrows` - Get user's borrowed books
-- `borrowBook(bookId)` - Borrow a book
-- `returnBook(borrowId)` - Return a book
-
-### Socket.IO Events (port 3003)
-
-- `join_room` / `leave_room` - Chat room management
-- `send_message` - Send a message
-- `new_message` - Receive messages
-- `typing` / `user_typing` - Typing indicators
-- `mark_read` - Mark messages as read
-
-## Design System
-
-### Colors
-
-- Background: `#0f0f0f` to `#1a1a2e` gradient
-- Cards: `#1e1e2f` with `#2e2e45` border
-- Accent: `#8b5cf6` (purple)
-- Text: `#ffffff` (primary), `#a1a1aa` (secondary)
-
-### Available Classes
-
-- `.btn`, `.btn-primary`, `.btn-secondary`, `.btn-ghost`
-- `.card`, `.book-card`, `.auth-card`
-- `.form-input`, `.form-group`, `.form-label`
-- `.alert-error`, `.alert-success`, `.alert-warning`
-- `.badge-primary`, `.badge-success`, `.badge-error`
-
-## Scripts
-
-- `npm run dev` - Start development server
-- `npm run build` - Build for production
-- `npm run lint` - Run ESLint
-- `npm run preview` - Preview production build
+- `npm run dev`: Start Vite development server.
+- `npm run build`: Compile TypeScript and build for production.
+- `npm run preview`: Serve the production build locally.

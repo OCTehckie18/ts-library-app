@@ -4,7 +4,7 @@ import {
   DownloadRequest,
   DownloadRequestStatus,
 } from "../models/DownloadRequest.js";
-import mongoose from "mongoose";
+// import mongoose from "mongoose";
 import { cacheService } from "../services/cacheService.js";
 
 export interface Context {
@@ -145,11 +145,19 @@ export const resolvers = {
   },
 
   BorrowRecord: {
+    bookId: (parent: any) => {
+      // Handle populated vs unpopulated
+      if (parent.bookId && typeof parent.bookId === "object" && parent.bookId._id) {
+        return parent.bookId._id.toString();
+      }
+      return parent.bookId?.toString();
+    },
     book: async (parent: any) => {
-      if (parent.bookId && typeof parent.bookId === "object") {
+      // If populated, it acts as a Book doc (has title etc).
+      if (parent.bookId && typeof parent.bookId === "object" && parent.bookId.title) {
         return parent.bookId;
       }
-      return Book.findById(parent.bookId);
+      return Book.findById(parent.bookId?._id || parent.bookId);
     },
     msRemaining: (parent: any) => {
       if (
@@ -164,11 +172,17 @@ export const resolvers = {
   },
 
   DownloadRequest: {
+    bookId: (parent: any) => {
+      if (parent.bookId && typeof parent.bookId === "object" && parent.bookId._id) {
+        return parent.bookId._id.toString();
+      }
+      return parent.bookId?.toString();
+    },
     book: async (parent: any) => {
-      if (parent.bookId && typeof parent.bookId === "object") {
+      if (parent.bookId && typeof parent.bookId === "object" && parent.bookId.title) {
         return parent.bookId;
       }
-      return Book.findById(parent.bookId);
+      return Book.findById(parent.bookId?._id || parent.bookId);
     },
   },
 
@@ -246,52 +260,36 @@ export const resolvers = {
       // Clamp duration to 1–21
       const days = Math.max(1, Math.min(durationDays ?? 14, MAX_BORROW_DAYS));
 
-      const session = await mongoose.startSession();
-      session.startTransaction();
+      const book = await Book.findById(bookId);
+      if (!book) throw new Error("Book not found");
+      if (book.availableCopies <= 0) throw new Error("No copies available");
 
-      try {
-        const book = await Book.findById(bookId).session(session);
-        if (!book) throw new Error("Book not found");
-        if (book.availableCopies <= 0) throw new Error("No copies available");
+      // Respect uploader's maxBorrowDays ceiling
+      const effectiveDays = Math.min(days, book.maxBorrowDays);
 
-        // Respect uploader's maxBorrowDays ceiling
-        const effectiveDays = Math.min(days, book.maxBorrowDays);
+      // Prevent double-borrowing the same book
+      const existingActive = await BorrowRecord.findOne({
+        userId: context.userId,
+        bookId: book._id,
+        status: BorrowStatus.ACTIVE,
+      });
+      if (existingActive) throw new Error("You already have this book borrowed");
 
-        // Prevent double-borrowing the same book
-        const existingActive = await BorrowRecord.findOne({
-          userId: context.userId,
-          bookId: book._id,
-          status: BorrowStatus.ACTIVE,
-        }).session(session);
-        if (existingActive) throw new Error("You already have this book borrowed");
+      book.availableCopies -= 1;
+      await book.save();
 
-        book.availableCopies -= 1;
-        await book.save({ session });
+      const dueDate = new Date();
+      dueDate.setDate(dueDate.getDate() + effectiveDays);
 
-        const dueDate = new Date();
-        dueDate.setDate(dueDate.getDate() + effectiveDays);
+      const savedRecord = await BorrowRecord.create({
+        userId: context.userId,
+        bookId: book._id,
+        dueDate,
+        durationDays: effectiveDays,
+        status: BorrowStatus.ACTIVE,
+      });
 
-        const [savedRecord] = await BorrowRecord.create(
-          [
-            {
-              userId: context.userId,
-              bookId: book._id,
-              dueDate,
-              durationDays: effectiveDays,
-              status: BorrowStatus.ACTIVE,
-            },
-          ],
-          { session }
-        );
-
-        await session.commitTransaction();
-        return savedRecord;
-      } catch (error) {
-        await session.abortTransaction();
-        throw error;
-      } finally {
-        await session.endSession();
-      }
+      return savedRecord;
     },
 
     returnBook: async (
@@ -301,36 +299,24 @@ export const resolvers = {
     ) => {
       if (!context.userId) throw new Error("Unauthorized");
 
-      const session = await mongoose.startSession();
-      session.startTransaction();
+      const record = await BorrowRecord.findOne({
+        _id: borrowId,
+        userId: context.userId,
+        status: BorrowStatus.ACTIVE,
+      });
 
-      try {
-        const record = await BorrowRecord.findOne({
-          _id: borrowId,
-          userId: context.userId,
-          status: BorrowStatus.ACTIVE,
-        }).session(session);
+      if (!record) throw new Error("Active borrow record not found");
 
-        if (!record) throw new Error("Active borrow record not found");
+      record.status = BorrowStatus.RETURNED;
+      record.returnDate = new Date();
+      await record.save();
 
-        record.status = BorrowStatus.RETURNED;
-        record.returnDate = new Date();
-        await record.save({ session });
+      await Book.findByIdAndUpdate(
+        record.bookId,
+        { $inc: { availableCopies: 1 } }
+      );
 
-        await Book.findByIdAndUpdate(
-          record.bookId,
-          { $inc: { availableCopies: 1 } },
-          { session }
-        );
-
-        await session.commitTransaction();
-        return record;
-      } catch (error) {
-        await session.abortTransaction();
-        throw error;
-      } finally {
-        await session.endSession();
-      }
+      return record;
     },
 
     requestDownload: async (

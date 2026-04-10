@@ -22,10 +22,7 @@ const MONGO_URI =
 
 const app = express();
 
-// Serve uploaded PDFs as static files (Docker-volume backed)
-app.use("/uploads", express.static(UPLOAD_DIR));
-
-// CORS
+// CORS must be configured BEFORE routes and static serving
 app.use(
   cors({
     origin: process.env.ALLOWED_ORIGINS?.split(",") ?? [
@@ -35,6 +32,11 @@ app.use(
     credentials: true,
   })
 );
+
+// Serve uploaded PDFs as static files (Docker-volume backed)
+app.use("/uploads", express.static(UPLOAD_DIR));
+
+
 
 app.use(express.json({ limit: "10mb" }));
 

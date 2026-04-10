@@ -327,6 +327,32 @@ export class AuthController {
   }
 
   /**
+   * Get all registered users for WhatsApp-like chat
+   * GET /auth/users
+   */
+  static async getUsers(_req: Request, res: Response): Promise<any> {
+    try {
+      const users = await User.find({ isActive: true })
+        .select("firstName lastName avatar role department email _id")
+        .sort({ firstName: 1 });
+      
+      res.json({
+        success: true,
+        data: { users },
+      });
+    } catch (error) {
+      console.error("Get users error:", error);
+      res.status(500).json({
+        success: false,
+        error: {
+          code: "FETCH_FAILED",
+          message: "Failed to fetch users",
+        },
+      });
+    }
+  }
+
+  /**
    * Logout (client should discard tokens)
    * POST /auth/logout
    */

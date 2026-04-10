@@ -6,30 +6,18 @@ A full-stack educational library application demonstrating distributed systems a
 
 This project serves as a practical demonstration of advanced software engineering concepts:
 
-### ✅ Implemented
+### ✅ Implemented Features
 
-- **API Gateway Pattern** - Central entry point with request routing
-- **Rate Limiting** - Token bucket algorithm with Redis (sliding window)
-- **Throttling** - Concurrency control with queue depth limits
-- **Circuit Breaker** - Fault tolerance with state tracking
-- **JWT Authentication** - Access/refresh token pairs with rotation
-- **OAuth 2.0** - Google and GitHub social login
-- **GraphQL API** - Query books, borrows with pagination
-- **gRPC** - Inter-service communication (auth validation)
-- **Cache Stampede Prevention** - Probabilistic Early Recomputation (PER)
-- **CSRF Protection** - Double Submit Cookie pattern
-- **Pagination** - Offset and cursor-based utilities
-- **ACID Transactions** - MongoDB sessions for book borrowing
-- **Real-time Chat** - Socket.IO with room management, backpressure
-- **Retry with Backoff** - Exponential backoff with jitter
-
-### 🔮 Planned (Not Yet Implemented)
-
-- NGINX reverse proxy / load balancer
-- mTLS for service-to-service security
-- Webhooks for event notifications
-- Database sharding
-- Idempotency keys
+- **API Gateway Pattern** - Central entry point with request routing at :3000.
+- **Rate Limiting** - Sliding window algorithm with Redis for brute-force protection.
+- **Throttling** - Concurrency control with queue depth limits to prevent service overload.
+- **JWT Authentication** - Access/refresh token pairs with automated rotation and CSRF protection.
+- **Real-time Chat** - Socket.IO system supporting group rooms and direct messages with AI support.
+- **AI Assistant** - Integrated Groq AI assistant (`sys_groq_bot`) for book-related help.
+- **GraphQL API** - Rich querying for books, borrows, and user data with Apollo Server.
+- **ACID Transactions** - Reliable book borrowing/returning using MongoDB multi-document sessions.
+- **Distributed Resilience** - Implementation of Circuit Breaker and Exponential Backoff patterns.
+- **gRPC Communication** - High-performance inter-service communication for authentication.
 
 ## 🏗️ Architecture
 
@@ -45,10 +33,8 @@ This project serves as a practical demonstration of advanced software engineerin
 │  Auth Service │         │  Core Service │         │  Chat Service │
 │    :3001      │         │    :3002      │         │    :3003      │
 │  OAuth + JWT  │         │  GraphQL/REST │         │  Socket.IO    │
-│  gRPC :50051  │         │  PER Cache    │         │  Backpressure │
+│  gRPC :50051  │         │  PER Cache    │         │  Groq AI Bot  │
 └───────────────┘         └───────────────┘         └───────────────┘
-        │                          │                          │
-        └──────────────────────────┴──────────────────────────┘
                                    │
                           ┌────────▼────────┐
                           │   MongoDB       │
@@ -57,7 +43,7 @@ This project serves as a practical demonstration of advanced software engineerin
 
 ┌─────────────────────────────────────────────────────────────────┐
 │                    React Client :5173                           │
-│      Dark Mode │ Auth │ Books │ Chat │ Socket.IO                │
+│   Shared Context │ Hybrid GraphQL/REST │ Real-time Fab Widget   │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -65,118 +51,67 @@ This project serves as a practical demonstration of advanced software engineerin
 
 ```
 ts-library-app/
-├── gateway/              # API Gateway service
-│   └── src/
-│       ├── middleware/   # Rate limiter, throttler, CSRF, auth
-│       └── index.ts      # Gateway entry point
+├── gateway/              # Entry point with security middleware
 ├── services/
-│   ├── auth/             # Authentication service (JWT + OAuth)
-│   ├── core/             # Core API (GraphQL, books, borrowing)
-│   └── chat/             # Real-time chat (Socket.IO)
-├── client/               # React frontend (dark mode)
-│   └── src/
-│       └── App.tsx       # Single-file app with all components
-├── shared/               # Shared types, utils, gRPC
-│   ├── src/
-│   │   ├── types/        # TypeScript interfaces
-│   │   ├── utils/        # Circuit breaker, retry, pagination
-│   │   └── grpc/         # gRPC client/server wrappers
-│   └── proto/            # Protocol buffer definitions
-└── package.json          # Workspace root
+│   ├── auth/             # Identity & session management
+│   ├── core/             # Library business logic & GraphQL
+│   └── chat/             # Socket.IO messaging & AI integration
+├── client/               # Single Page Application (React/Vite)
+├── shared/               # Shared TS types, protos, and common utils
+└── package.json          # Monorepo workspaces configuration
 ```
 
 ## 🚀 Getting Started
 
 ### Prerequisites
 
-- Node.js 18+
-- MongoDB (local or Atlas)
-- Redis (local or cloud)
+- **Node.js 18+**
+- **MongoDB** (local installation or MongoDB Atlas)
+- **Redis** (local installation or cloud-managed like Upstash)
 
 ### Installation
 
-```bash
-# Install dependencies
-npm install
+1.  **Install All Dependencies**:
+    ```bash
+    npm install
+    ```
 
-# Setup gRPC files (run once)
-node create-dirs.js
+2.  **Initialize Environment**:
+    ```bash
+    node create-dirs.js
+    ```
+    *This sets up required directories for gRPC and shared services.*
 
-# Copy environment template
-cp .env.example .env
+3.  **Environment Variables**:
+    Create a `.env` file in the project root. You can find a template in `.env.example`.
+    ```bash
+    cp .env.example .env
+    ```
+    *Ensure you provide valid MongoDB and Redis URLs.*
 
-# Configure your .env with MongoDB and Redis credentials
-```
+3.  **Start the Development Environment**:
+    ```bash
+    npm run dev
+    ```
+    This command starts the Gateway, Auth, Core, Chat, and Client services simultaneously.
 
-### Environment Variables
+## 🔧 Core Concepts & Implementations
 
-```env
-# MongoDB
-MONGODB_URI=mongodb://localhost:27017/edulibrary
+| Concept                | Description                                           | Implementation Path                     |
+| ---------------------- | ----------------------------------------------------- | --------------------------------------- |
+| **API Gateway**        | Central routing and security enforcement point.       | `gateway/src/index.ts`                  |
+| **Rate Limiter**       | Prevents abuse via Redis-backed sliding windows.      | `gateway/src/middleware/rateLimiter.ts` |
+| **GraphQL**            | Flexible data fetching for books and user activity.   | `services/core/src/graphql/`            |
+| **Real-time Chat**     | Persistent WebSocket system with unread tracking.      | `services/chat/src/`                    |
+| **AI Assistant**       | LLM-powered bot integrated directly into the chat.    | `services/chat/src/index.ts`            |
+| **Resilience**         | Circuit Breaker & Retries for inter-service stability. | `shared/src/utils/`                     |
 
-# Redis
-REDIS_URL=redis://localhost:6379
+## 🎨 Professional UX
 
-# JWT Secrets
-JWT_ACCESS_SECRET=your-access-secret
-JWT_REFRESH_SECRET=your-refresh-secret
-
-# OAuth (optional)
-GOOGLE_CLIENT_ID=
-GOOGLE_CLIENT_SECRET=
-GITHUB_CLIENT_ID=
-GITHUB_CLIENT_SECRET=
-
-# Service Ports
-GATEWAY_PORT=3000
-AUTH_PORT=3001
-CORE_PORT=3002
-CHAT_PORT=3003
-AUTH_GRPC_PORT=50051
-```
-
-### Development
-
-```bash
-# Run all services concurrently
-npm run dev
-
-# Run individual services
-npm run dev:gateway   # API Gateway on :3000
-npm run dev:auth      # Auth service on :3001
-npm run dev:core      # Core service on :3002
-npm run dev:chat      # Chat service on :3003
-npm run dev:client    # React client on :5173
-```
-
-## 🔧 Concepts Reference
-
-| Concept                | Location                              | Description                        |
-| ---------------------- | ------------------------------------- | ---------------------------------- |
-| API Gateway            | `gateway/src/index.ts`                | Request routing & aggregation      |
-| Rate Limiting          | `gateway/src/middleware/rateLimiter.ts` | Sliding window with Redis        |
-| Throttling             | `gateway/src/middleware/throttler.ts` | Token bucket concurrency control   |
-| CSRF Protection        | `gateway/src/middleware/csrf.ts`      | Double submit cookie pattern       |
-| JWT Auth               | `gateway/src/middleware/auth.ts`      | Access/refresh token validation    |
-| OAuth 2.0              | `services/auth/src/`                  | Google + GitHub strategies         |
-| GraphQL                | `services/core/src/`                  | Apollo Server with resolvers       |
-| Cache (PER)            | `services/core/src/cacheService.ts`   | Probabilistic Early Recomputation  |
-| ACID Transactions      | `services/core/src/resolvers.ts`      | MongoDB sessions for borrowing     |
-| Real-time Chat         | `services/chat/src/index.ts`          | Socket.IO with backpressure        |
-| Circuit Breaker        | `shared/src/utils/circuitBreaker.ts`  | Fault tolerance pattern            |
-| Retry/Backoff          | `shared/src/utils/retry.ts`           | Exponential backoff with jitter    |
-| Pagination             | `shared/src/utils/pagination.ts`      | Offset & cursor-based              |
-| gRPC                   | `shared/src/grpc/`                    | Inter-service auth validation      |
-
-## 🎨 Client Features
-
-The React client (`client/`) includes:
-- 🌙 Dark mode design with purple accents
-- 🔐 Login/Register with JWT auth
-- 📚 Book browsing with search & pagination
-- 📖 Book detail with borrow/return
-- 💬 Real-time chat via Socket.IO
-- 📱 Fully responsive layout
+- **Aesthetic Dark Mode**: A premium, obsidian-themed UI with vibrant purple accents.
+- **Floating Chat Widget**: Access your messages from any page without losing your place.
+- **Instant Search**: Search through thousands of books with live results and category filters.
+- **Mobile First**: Responsive layouts tailored for both desktop and mobile devices.
 
 ## 📝 License
 

@@ -14,6 +14,12 @@ import {
   JWTPayload,
   ApiResponse,
 } from "@edulibrary/shared";
+import Groq from "groq-sdk";
+
+const groqClient = new Groq({
+  apiKey: process.env.GROQ_API_KEY,
+});
+const GROQ_BOT_ID = "sys_groq_bot";
 
 // ============================================================================
 // Configuration
@@ -213,27 +219,31 @@ function socketAuthMiddleware(
   socket: Socket,
   next: (err?: Error) => void,
 ): void {
-  try {
+    console.log("Chat Socket Auth: Checking token...");
     const token =
       socket.handshake.auth?.token ||
       socket.handshake.headers?.authorization?.replace("Bearer ", "");
 
     if (!token) {
+      console.log("Chat Socket Auth: No token provided");
       return next(new Error("Authentication token required"));
     }
 
-    const decoded = jwt.verify(token, getJwtAccessSecret()) as JWTPayload;
-    (socket as AuthenticatedSocket).user = decoded;
-    next();
-  } catch (error) {
-    if (error instanceof jwt.TokenExpiredError) {
-      return next(new Error("Token expired"));
+    try {
+      const decoded = jwt.verify(token, getJwtAccessSecret()) as JWTPayload;
+      console.log("Chat Socket Auth: Success for user", decoded.userId);
+      (socket as AuthenticatedSocket).user = decoded;
+      next();
+    } catch (error: any) {
+      console.log("Chat Socket Auth: Validation failed:", error.message);
+      if (error instanceof jwt.TokenExpiredError) {
+        return next(new Error("Token expired"));
+      }
+      if (error instanceof jwt.JsonWebTokenError) {
+        return next(new Error("Invalid token"));
+      }
+      return next(new Error("Authentication failed"));
     }
-    if (error instanceof jwt.JsonWebTokenError) {
-      return next(new Error("Invalid token"));
-    }
-    return next(new Error("Authentication failed"));
-  }
 }
 
 // ============================================================================
@@ -522,6 +532,64 @@ function registerChatHandlers(io: Server, socket: AuthenticatedSocket): void {
         io.to(roomId).emit("new_message", messageData);
         console.log(`Message sent in room ${roomId} by ${userId}`);
         callback?.({ success: true, message: messageData });
+
+        // ── Groq Meta AI interception ────────────────────────────────────
+        const isGroqMentioned = content.toLowerCase().includes("@groq");
+        if (isGroqMentioned) {
+          const prompt = content.replace(/@groq/ig, "").trim();
+          
+          (async () => {
+            try {
+              // Emit typing indicator for the bot
+              io.to(roomId).emit("user_typing", { userId: GROQ_BOT_ID, roomId, isTyping: true, timestamp: new Date() });
+
+              const chatCompletion = await groqClient.chat.completions.create({
+                messages: [
+                  { role: 'system', content: 'You are Groq, an AI assistant in this e-Library chat app. Provide helpful, concise answers about books, reading, or any topic. You behave similarly to Meta AI on WhatsApp.' },
+                  { role: 'user', content: prompt || "Hello!" }
+                ],
+                model: 'llama-3.1-8b-instant',
+              });
+              
+              const replyContent = chatCompletion.choices[0]?.message?.content || "I couldn't process that.";
+              
+              const botMessage = await ChatMessage.create({
+                senderId: GROQ_BOT_ID,
+                receiverId: roomId,
+                content: replyContent,
+                messageType: "text",
+                roomId,
+              });
+
+              if (!isGroupRoom && room) {
+                await ChatRoom.updateLastMessage(roomId, {
+                  _id: botMessage._id.toString(),
+                  senderId: botMessage.senderId,
+                  receiverId: botMessage.receiverId,
+                  content: botMessage.content,
+                  messageType: botMessage.messageType,
+                  createdAt: botMessage.createdAt,
+                });
+              }
+
+              const botMessageData = {
+                _id: botMessage._id.toString(),
+                senderId: botMessage.senderId,
+                receiverId: botMessage.receiverId,
+                content: botMessage.content,
+                messageType: botMessage.messageType,
+                createdAt: botMessage.createdAt,
+                roomId,
+              };
+
+              io.to(roomId).emit("user_typing", { userId: GROQ_BOT_ID, roomId, isTyping: false, timestamp: new Date() });
+              io.to(roomId).emit("new_message", botMessageData);
+            } catch (error) {
+              console.error("Groq API error:", error);
+              io.to(roomId).emit("user_typing", { userId: GROQ_BOT_ID, roomId, isTyping: false, timestamp: new Date() });
+            }
+          })();
+        }
       } catch (error) {
         console.error("Error sending message:", error);
         callback?.({ success: false, error: "Failed to send message" });
@@ -616,7 +684,7 @@ app.get("/health", (_req: Request, res: Response) => {
 });
 
 // REST endpoint: Get chat history
-app.get("/rooms/:roomId/messages", async (req: Request, res: Response) => {
+app.get("/chat/rooms/:roomId/messages", async (req: Request, res: Response) => {
   try {
     // Verify JWT from Authorization header
     const authHeader = req.headers.authorization;
@@ -650,45 +718,39 @@ app.get("/rooms/:roomId/messages", async (req: Request, res: Response) => {
     const limit = Math.min(parseInt(req.query.limit as string) || 50, 100);
     const skip = (page - 1) * limit;
 
-    // Verify user is participant
-    const room = await ChatRoom.findById(roomId);
-    if (!room) {
-      const response: ApiResponse<null> = {
-        success: false,
-        error: { code: "NOT_FOUND", message: "Room not found" },
+    const isGroupRoom = !mongoose.Types.ObjectId.isValid(roomId || "");
+    let query: any;
+
+    if (isGroupRoom) {
+      query = { roomId };
+    } else {
+      // Verify user is participant
+      const room = await ChatRoom.findById(roomId);
+      if (!room) {
+        return res.status(404).json({ success: false, error: { code: "NOT_FOUND", message: "Room not found" } } as any);
+      }
+
+      if (!room.participants.includes(decoded.userId)) {
+        return res.status(403).json({ success: false, error: { code: "FORBIDDEN", message: "Not a participant of this room" } } as any);
+      }
+
+      const [participant1, participant2] = room.participants;
+      query = {
+        $or: [
+          { roomId },
+          { senderId: participant1, receiverId: participant2 },
+          { senderId: participant2, receiverId: participant1 },
+        ],
       };
-      res.status(404).json(response);
-      return;
     }
 
-    if (!room.participants.includes(decoded.userId)) {
-      const response: ApiResponse<null> = {
-        success: false,
-        error: { code: "FORBIDDEN", message: "Not a participant of this room" },
-      };
-      res.status(403).json(response);
-      return;
-    }
-
-    // Get messages between participants
-    const [participant1, participant2] = room.participants;
-    const messages = await ChatMessage.find({
-      $or: [
-        { senderId: participant1, receiverId: participant2 },
-        { senderId: participant2, receiverId: participant1 },
-      ],
-    })
+    const messages = await ChatMessage.find(query)
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit)
       .lean();
 
-    const total = await ChatMessage.countDocuments({
-      $or: [
-        { senderId: participant1, receiverId: participant2 },
-        { senderId: participant2, receiverId: participant1 },
-      ],
-    });
+    const total = await ChatMessage.countDocuments(query);
 
     const response: ApiResponse<IChatMessage[]> = {
       success: true,

@@ -127,11 +127,26 @@ class ApiClient {
   private baseUrl: string;
   private accessToken: string | null = null;
   private refreshToken: string | null = null;
+  private csrfToken: string | null = null;
   private onAuthError?: () => void;
 
   constructor(baseUrl: string = API_URL) {
     this.baseUrl = baseUrl;
     this.loadTokens();
+  }
+
+  private async ensureCsrfToken() {
+    if (!this.csrfToken) {
+      try {
+        const res = await fetch(`${this.baseUrl}/api/csrf-token`, { credentials: "include" });
+        if (res.ok) {
+          const data = await res.json();
+          this.csrfToken = data.csrfToken;
+        }
+      } catch (e) {
+        console.error("Failed to fetch CSRF token", e);
+      }
+    }
   }
 
   private loadTokens() {
@@ -158,13 +173,37 @@ class ApiClient {
 
   private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
     const url = `${this.baseUrl}${endpoint}`;
+
+    // Ensure CSRF token is present for non-GET requests
+    const method = options.method || "GET";
+    if (method !== "GET" && method !== "HEAD") {
+      await this.ensureCsrfToken();
+      // Read latest rotated token from cookie explicitly
+      const match = document.cookie.match(new RegExp('(^| )csrf-token=([^;]+)'));
+      if (match) this.csrfToken = match[2];
+    }
+
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
+      ...(this.csrfToken ? { "X-CSRF-Token": this.csrfToken } : {}),
       ...(options.headers as Record<string, string>),
     };
     if (this.accessToken) headers["Authorization"] = `Bearer ${this.accessToken}`;
 
     let response = await fetch(url, { ...options, headers, credentials: "include" });
+
+    if (response.status === 403) {
+      const clone = response.clone();
+      try {
+        const err = await clone.json();
+        if (err?.error === "CSRF validation failed") {
+          this.csrfToken = null;
+          await this.ensureCsrfToken();
+          headers["X-CSRF-Token"] = this.csrfToken || "";
+          response = await fetch(url, { ...options, headers, credentials: "include" });
+        }
+      } catch (e) { }
+    }
 
     if (response.status === 401 && this.refreshToken) {
       const refreshed = await this.tryRefreshToken();
@@ -218,6 +257,27 @@ class ApiClient {
     const response = await this.request<{ success: boolean; data: { user: any } }>("/api/auth/me");
     const user = response.data.user;
     return { id: user._id, email: user.email, firstName: user.firstName, lastName: user.lastName, role: user.role, department: user.department, createdAt: new Date().toISOString() };
+  }
+
+  async getUsers(): Promise<User[]> {
+    const response = await this.request<{ success: boolean; data: { users: any[] } }>("/api/auth/users");
+    return response.data.users.map(user => ({
+      id: user._id, email: user.email, firstName: user.firstName, lastName: user.lastName, role: user.role, department: user.department, createdAt: new Date().toISOString()
+    }));
+  }
+
+  async getChatHistory(roomId: string): Promise<ChatMessage[]> {
+    const response = await this.request<{ success: boolean; data: any[] }>(`/api/chat/rooms/${roomId}/messages`);
+    return response.data.map(m => ({
+      id: m._id || m.id,
+      roomId: m.roomId || roomId,
+      senderId: m.senderId,
+      senderName: m.senderName || "",
+      content: m.content,
+      timestamp: m.createdAt || m.timestamp,
+      read: !!m.readAt,
+      bookMention: m.bookMention,
+    })).reverse();
   }
 
   private async graphql<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
@@ -369,35 +429,105 @@ function useAuth() {
 }
 
 // ============================================================================
-// Socket Hook
+// Socket Context (shared single connection)
 // ============================================================================
 const WS_URL = import.meta.env.VITE_WS_URL || "http://localhost:3003";
 
-function useSocket() {
+interface SocketContextType {
+  isConnected: boolean;
+  emit: (event: string, data?: unknown, cb?: (...args: any[]) => void) => void;
+  on: (event: string, handler: (...args: any[]) => void) => () => void;
+}
+const SocketContext = createContext<SocketContextType | null>(null);
+
+function SocketProvider({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
   const socketRef = useRef<Socket | null>(null);
   const [isConnected, setIsConnected] = useState(false);
+  const listenersRef = useRef<Map<string, Set<(...args: any[]) => void>>>(new Map());
 
-  const connect = useCallback((token: string) => {
+  useEffect(() => {
+    const token = apiClient.getAccessToken();
+    if (!token) {
+      if (socketRef.current) {
+        socketRef.current.disconnect();
+        socketRef.current = null;
+        setIsConnected(false);
+      }
+      return;
+    }
     if (socketRef.current?.connected) return;
-    socketRef.current = io(WS_URL, { auth: { token }, transports: ["websocket", "polling"] });
-    socketRef.current.on("connect", () => setIsConnected(true));
-    socketRef.current.on("disconnect", () => setIsConnected(false));
+
+    console.log("SocketProvider: Initializing connection...");
+    const sock = io(WS_URL, { auth: { token }, transports: ["websocket", "polling"] });
+    socketRef.current = sock;
+
+    sock.on("connect", () => {
+      console.log("SocketProvider: Connected!");
+      setIsConnected(true);
+      // Drain buffered listeners onto the now-live socket
+      for (const [event, handlers] of listenersRef.current) {
+        for (const handler of handlers) {
+          sock.on(event, handler);
+        }
+      }
+    });
+
+    sock.on("connect_error", (err) => {
+      console.error("SocketProvider: Connection error:", err.message);
+    });
+
+    sock.on("disconnect", (reason) => {
+      console.log("SocketProvider: Disconnected:", reason);
+      setIsConnected(false);
+    });
+
+    sock.on("reconnect", (attempt) => {
+      console.log("SocketProvider: Reconnected after", attempt, "attempts");
+      for (const [event, handlers] of listenersRef.current) {
+        for (const handler of handlers) {
+          sock.on(event, handler);
+        }
+      }
+    });
+
+    return () => {
+      sock.disconnect();
+      socketRef.current = null;
+      setIsConnected(false);
+    };
+  }, [user]); // Re-connect if user changes (e.g. login/logout)
+
+  const emit = useCallback((event: string, data?: unknown, cb?: (...args: any[]) => void) => {
+    if (cb) socketRef.current?.emit(event, data, cb);
+    else socketRef.current?.emit(event, data);
   }, []);
 
-  const disconnect = useCallback(() => {
-    socketRef.current?.disconnect();
-    socketRef.current = null;
-    setIsConnected(false);
+  const on = useCallback((event: string, handler: (...args: any[]) => void) => {
+    if (!listenersRef.current.has(event)) listenersRef.current.set(event, new Set());
+    listenersRef.current.get(event)!.add(handler);
+
+    if (socketRef.current?.connected) {
+      socketRef.current.on(event, handler);
+    }
+
+    return () => {
+      listenersRef.current.get(event)?.delete(handler);
+      socketRef.current?.off(event, handler);
+    };
   }, []);
 
-  const emit = useCallback((event: string, data?: unknown) => { socketRef.current?.emit(event, data); }, []);
-  const on = useCallback((event: string, handler: (...args: unknown[]) => void) => {
-    socketRef.current?.on(event, handler);
-    return () => { socketRef.current?.off(event, handler); };
-  }, []);
+  return (
+    <SocketContext.Provider value={{ isConnected, emit, on }}>
+      {children}
+    </SocketContext.Provider>
+  );
+}
 
-  useEffect(() => () => { socketRef.current?.disconnect(); }, []);
-  return { socket: socketRef.current, isConnected, connect, disconnect, emit, on };
+function useSocket() {
+  const ctx = useContext(SocketContext);
+  if (!ctx) throw new Error("useSocket must be used within SocketProvider");
+  return ctx;
 }
 
 // ============================================================================
@@ -633,7 +763,7 @@ function UploadPage() {
       fd.append("maxBorrowDays", formData.maxBorrowDays);
 
       const result = await apiClient.uploadPDF(fd);
-      setSuccess({ bookId: result.bookId, bookMongoId: result.book.id });
+      setSuccess({ bookId: result.bookId, bookMongoId: result.book.id || (result.book as any)._id });
     } catch (err: any) {
       setError(err.message || "Upload failed");
     } finally { setLoading(false); }
@@ -764,6 +894,14 @@ function LibraryPage() {
   const [category, setCategory] = useState("");
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleCopy = (e: React.MouseEvent, text: string) => {
+    e.stopPropagation();
+    navigator.clipboard.writeText(text);
+    setCopiedId(text);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
 
   const categories = ["Fiction", "Non-Fiction", "Science", "Technology", "History", "Biography", "Education", "Mathematics", "Arts", "Language"];
 
@@ -773,8 +911,11 @@ function LibraryPage() {
       const result = await apiClient.getBooks({ page, search, category: category || undefined });
       setBooks(result.items.filter((b) => b.pdfUrl)); // Only books with PDFs
       setTotalPages(result.totalPages);
-    } catch (e) { console.error(e); }
-    finally { setLoading(false); }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoading(false);
+    }
   }, [page, search, category]);
 
   useEffect(() => { fetchBooks(); }, [fetchBooks]);
@@ -809,7 +950,19 @@ function LibraryPage() {
               <div key={book.id} className="library-card">
                 <div className="library-card-cover">
                   <span className="library-card-emoji">📖</span>
-                  {book.bookId && <span className="library-book-id">{book.bookId}</span>}
+                  {book.bookId && (
+                    <span
+                      className="library-book-id"
+                      title="Copy Book ID"
+                      onClick={(e) => handleCopy(e, book.bookId)}
+                      style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "0.25rem", transition: "all 0.2s" }}
+                    >
+                      {book.bookId}
+                      <span style={{ fontSize: "0.9em", opacity: 0.8 }}>
+                        {copiedId === book.bookId ? "✓" : "📋"}
+                      </span>
+                    </span>
+                  )}
                 </div>
                 <div className="library-card-body">
                   <h3 className="library-card-title">{book.title}</h3>
@@ -929,7 +1082,7 @@ function DashboardPage() {
   useEffect(() => {
     load();
     // Check pending download requests for uploaders
-    apiClient.getPendingDownloadRequests().then((reqs) => setPendingRequests(reqs.length)).catch(() => {});
+    apiClient.getPendingDownloadRequests().then((reqs) => setPendingRequests(reqs.length)).catch(() => { });
   }, [load]);
 
   const handleReturn = async (borrowId: string) => {
@@ -1008,6 +1161,10 @@ function DashboardPage() {
           <div className="card-header"><h3>Quick Actions</h3></div>
           <div className="quick-actions">
             <button className="quick-action-btn" onClick={() => navigate("/library")}><BookIcon /><span>Browse Library</span></button>
+            <button className="quick-action-btn" onClick={() => {
+              navigate("/library");
+              setTimeout(() => window.dispatchEvent(new CustomEvent('filter-my-uploads')), 100);
+            }}><UploadIcon /><span>My Uploads</span></button>
             <button className="quick-action-btn" onClick={() => navigate("/upload")}><UploadIcon /><span>Upload PDF</span></button>
             <button className="quick-action-btn" onClick={() => navigate("/chat")}><ChatIcon /><span>Open Chat</span></button>
             {pendingRequests > 0 && (
@@ -1073,37 +1230,37 @@ function BooksPage() {
 
       {loading ? <div className="loading-content" style={{ padding: "4rem", textAlign: "center" }}><div className="loading-spinner" /></div>
         : books.length === 0 ? <div className="empty-state"><h3>No books found</h3><p>Try adjusting your search or filters</p></div>
-        : (
-          <>
-            <div className="book-grid">
-              {books.map((book) => (
-                <div key={book.id} className="book-card" onClick={() => navigate(`/books/${book.id}`)}>
-                  <div className="book-cover"><div className="book-cover-placeholder">📚</div></div>
-                  <div className="book-info">
-                    <h3 className="book-title">{book.title}</h3>
-                    <p className="book-author">by {book.author}</p>
-                    <div className="book-meta">
-                      <span className="book-category">{book.category}</span>
-                      <span className={`book-availability ${book.availableCopies > 0 ? "available" : "unavailable"}`}>
-                        {book.availableCopies > 0 ? `${book.availableCopies} available` : "Unavailable"}
-                      </span>
+          : (
+            <>
+              <div className="book-grid">
+                {books.map((book) => (
+                  <div key={book.id} className="book-card" onClick={() => navigate(`/books/${book.id}`)}>
+                    <div className="book-cover"><div className="book-cover-placeholder">📚</div></div>
+                    <div className="book-info">
+                      <h3 className="book-title">{book.title}</h3>
+                      <p className="book-author">by {book.author}</p>
+                      <div className="book-meta">
+                        <span className="book-category">{book.category}</span>
+                        <span className={`book-availability ${book.availableCopies > 0 ? "available" : "unavailable"}`}>
+                          {book.availableCopies > 0 ? `${book.availableCopies} available` : "Unavailable"}
+                        </span>
+                      </div>
+                      {book.bookId && <span className="book-id-badge" style={{ marginTop: "0.5rem" }}>{book.bookId}</span>}
                     </div>
-                    {book.bookId && <span className="book-id-badge" style={{ marginTop: "0.5rem" }}>{book.bookId}</span>}
                   </div>
-                </div>
-              ))}
-            </div>
-            {totalPages > 1 && (
-              <div className="pagination">
-                <button className="pagination-btn" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button>
-                {Array.from({ length: Math.min(5, totalPages) }, (_, i) => (
-                  <button key={i + 1} className={`pagination-btn ${page === i + 1 ? "active" : ""}`} onClick={() => setPage(i + 1)}>{i + 1}</button>
                 ))}
-                <button className="pagination-btn" disabled={page === totalPages} onClick={() => setPage(page + 1)}>Next</button>
               </div>
-            )}
-          </>
-        )}
+              {totalPages > 1 && (
+                <div className="pagination">
+                  <button className="pagination-btn" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button>
+                  {Array.from({ length: Math.min(5, totalPages) }, (_, i) => (
+                    <button key={i + 1} className={`pagination-btn ${page === i + 1 ? "active" : ""}`} onClick={() => setPage(i + 1)}>{i + 1}</button>
+                  ))}
+                  <button className="pagination-btn" disabled={page === totalPages} onClick={() => setPage(page + 1)}>Next</button>
+                </div>
+              )}
+            </>
+          )}
     </div>
   );
 }
@@ -1318,17 +1475,19 @@ function LoginPage() {
 }
 
 // ============================================================================
-// Chat Page — with @mention support and group rooms
+// Chat Page — with @mention support and WhatsApp-style DMs
 // ============================================================================
 function ChatPage() {
   const { user } = useAuth();
-  const { connect, disconnect, emit, on, isConnected } = useSocket();
-  const [rooms] = useState<ChatRoom[]>([
-    { id: "general", name: "General Discussion", participants: [], unreadCount: 0 },
-    { id: "help", name: "Help & Support", participants: [], unreadCount: 0 },
-    { id: "teachers", name: "Teacher Lounge", participants: [], unreadCount: 0 },
+  const { emit, on, isConnected } = useSocket();
+  const [systemRooms] = useState([
+    { id: "general", name: "General Discussion" },
+    { id: "help", name: "Help & Support" },
+    { id: "teachers", name: "Teacher Lounge" },
   ]);
+  const [users, setUsers] = useState<User[]>([]);
   const [activeRoom, setActiveRoom] = useState("general");
+  const [currentServerRoom, setCurrentServerRoom] = useState("general");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [newMessage, setNewMessage] = useState("");
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
@@ -1338,36 +1497,84 @@ function ChatPage() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
+
   useEffect(() => {
-    const token = apiClient.getAccessToken();
-    if (token) connect(token);
-    return () => disconnect();
-  }, [connect, disconnect]);
+    apiClient.getUsers().then(u => setUsers(u.filter(x => x.id !== user?.id))).catch(console.error);
+  }, [user]);
+
+  // Auto-focus input on mount and when room changes or connects
+  useEffect(() => {
+    if (isConnected) {
+      const timer = setTimeout(() => inputRef.current?.focus(), 100);
+      return () => clearTimeout(timer);
+    }
+  }, [activeRoom, isConnected]);
+
+  const switchRoom = (id: string) => {
+    if (id === activeRoom) return;
+    emit("leave_room", currentServerRoom);
+    setActiveRoom(id);
+    setMessages([]);
+  };
+
+  const getSenderName = (senderId: string) => {
+    if (senderId === user?.id) return "You";
+    if (senderId === "sys_groq_bot") return "Groq AI";
+    const u = users.find(x => x.id === senderId);
+    return u ? `${u.firstName} ${u.lastName}` : "User";
+  };
 
   useEffect(() => {
     if (!isConnected) return;
-    emit("join_room", { roomId: activeRoom });
-    const unsubMsg = on("new_message", (data: unknown) => {
-      const message = data as ChatMessage;
-      if (message.roomId === activeRoom) setMessages((prev) => [...prev, message]);
+    const isSys = systemRooms.some(r => r.id === activeRoom);
+
+    if (isSys) {
+      setCurrentServerRoom(activeRoom);
+      emit("join_room", { roomId: activeRoom });
+      apiClient.getChatHistory(activeRoom).then(setMessages).catch(console.error);
+    } else {
+      emit("join_room", { participantId: activeRoom }, (res: any) => {
+        if (res && res.success && res.roomId) {
+          setCurrentServerRoom(res.roomId);
+          apiClient.getChatHistory(res.roomId).then(setMessages).catch(console.error);
+        }
+      });
+    }
+  }, [activeRoom, isConnected, emit, systemRooms]);
+
+  useEffect(() => {
+    const unsubMsg = on("new_message", (data: any) => {
+      const message: ChatMessage = {
+        id: data._id || data.id,
+        roomId: data.roomId,
+        senderId: data.senderId,
+        senderName: data.senderName || "",
+        content: data.content,
+        timestamp: data.createdAt || data.timestamp,
+        read: !!data.readAt,
+        bookMention: data.bookMention,
+      };
+      if (message.roomId === currentServerRoom) {
+        setMessages((prev) => [...prev, message]);
+      }
     });
     const unsubTyping = on("user_typing", (data: unknown) => {
       const td = data as { userId: string; userName: string; roomId: string };
-      if (td.roomId === activeRoom && td.userId !== user?.id) {
+      if (td.roomId === currentServerRoom && td.userId !== user?.id) {
         setTypingUsers((prev) => prev.includes(td.userName) ? prev : [...prev, td.userName]);
         setTimeout(() => setTypingUsers((prev) => prev.filter((u) => u !== td.userName)), 3000);
       }
     });
-    return () => { emit("leave_room", { roomId: activeRoom }); unsubMsg(); unsubTyping(); };
-  }, [isConnected, activeRoom, emit, on, user?.id]);
+    return () => { unsubMsg(); unsubTyping(); };
+  }, [on, currentServerRoom, user]);
 
-  useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
+  useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }); }, [messages]);
 
   // @mention autocomplete
   useEffect(() => {
     if (!mentionSearch) { setMentionSuggestions([]); return; }
     const t = setTimeout(() => {
-      apiClient.getBooks({ search: mentionSearch, pageSize: 5 }).then((res) => setMentionSuggestions(res.items.filter((b) => b.bookId))).catch(() => {});
+      apiClient.getBooks({ search: mentionSearch, pageSize: 5 }).then((res) => setMentionSuggestions(res.items.filter((b) => b.bookId))).catch(() => { });
     }, 300);
     return () => clearTimeout(t);
   }, [mentionSearch]);
@@ -1401,11 +1608,11 @@ function ChatPage() {
   const handleSend = (e: FormEvent) => {
     e.preventDefault();
     if (!newMessage.trim() || !user) return;
-    emit("send_message", { roomId: activeRoom, content: newMessage.trim(), messageType: "text" });
+    emit("send_message", { roomId: currentServerRoom, content: newMessage.trim(), messageType: "text" });
     setNewMessage("");
   };
 
-  const switchRoom = (roomId: string) => { if (roomId !== activeRoom) { setMessages([]); setActiveRoom(roomId); } };
+  const activeName = systemRooms.find(r => r.id === activeRoom)?.name || users.find(u => u.id === activeRoom)?.firstName + " " + users.find(u => u.id === activeRoom)?.lastName;
 
   return (
     <div>
@@ -1416,18 +1623,28 @@ function ChatPage() {
       <div className="chat-container">
         <aside className="chat-sidebar">
           <div className="chat-sidebar-header"><h3 className="chat-sidebar-title">Rooms</h3></div>
-          <div className="chat-room-list">
-            {rooms.map((room) => (
-              <div key={room.id} className={`chat-room-item ${activeRoom === room.id ? "active" : ""}`} onClick={() => switchRoom(room.id)}>
-                <div className="chat-room-name">{room.name}</div>
-              </div>
-            ))}
+          <div className="chat-room-list-wrapper">
+            <div className="chat-room-list">
+              {systemRooms.map((room) => (
+                <div key={room.id} className={`chat-room-item ${activeRoom === room.id ? "active" : ""}`} onClick={() => switchRoom(room.id)}>
+                  <div className="chat-room-name">{room.name}</div>
+                </div>
+              ))}
+            </div>
+            <div className="chat-sidebar-header" style={{ marginTop: '0.5rem' }}><h3 className="chat-sidebar-title">Direct Messages</h3></div>
+            <div className="chat-room-list">
+              {users.map((u) => (
+                <div key={u.id} className={`chat-room-item ${activeRoom === u.id ? "active" : ""}`} onClick={() => switchRoom(u.id)}>
+                  <div className="chat-room-name">{u.firstName} {u.lastName} <span style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginLeft: "4px" }}>({u.role})</span></div>
+                </div>
+              ))}
+            </div>
           </div>
         </aside>
         <div className="chat-main">
           <div className="chat-header">
             <div className="chat-header-info">
-              <h3>{rooms.find((r) => r.id === activeRoom)?.name}</h3>
+              <h3>{activeName}</h3>
               <p>{isConnected ? "Connected" : "Connecting…"}</p>
             </div>
           </div>
@@ -1439,7 +1656,7 @@ function ChatPage() {
               </div>
             ) : messages.map((message) => (
               <div key={message.id} className={`message ${message.senderId === user?.id ? "sent" : "received"}`}>
-                {message.senderId !== user?.id && <div className="message-sender">{message.senderName}</div>}
+                {message.senderId !== user?.id && <div className="message-sender">{getSenderName(message.senderId)}</div>}
                 <div className="message-content">{message.content}</div>
                 {message.bookMention && <BookMentionCard mention={message.bookMention} />}
                 <div className="message-time">{new Date(message.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div>
@@ -1475,87 +1692,33 @@ function ChatPage() {
 // ============================================================================
 // Floating Chat Widget
 // ============================================================================
-function FloatingChatWidget() {
-  const { user } = useAuth();
-  const { connect, disconnect, emit, on, isConnected } = useSocket();
-  const [isOpen, setIsOpen] = useState(false);
-  const [isMinimized, setIsMinimized] = useState(false);
-  const [activeRoom, setActiveRoom] = useState("general");
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [newMessage, setNewMessage] = useState("");
-  const [unreadCount, setUnreadCount] = useState(0);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const rooms = [{ id: "general", name: "General" }, { id: "help", name: "Help" }, { id: "teachers", name: "Teachers" }];
+function FloatingChat() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { on } = useSocket();
+  const [unread, setUnread] = useState(0);
 
+  // Count incoming messages as unread while not on /chat
   useEffect(() => {
-    const token = apiClient.getAccessToken();
-    if (token) connect(token);
-    return () => disconnect();
-  }, [connect, disconnect]);
-
-  useEffect(() => {
-    if (!isConnected) return;
-    emit("join_room", { roomId: activeRoom });
-    const unsub = on("new_message", (data: unknown) => {
-      const message = data as ChatMessage;
-      if (message.roomId === activeRoom) {
-        setMessages((prev) => [...prev, message]);
-        if (!isOpen && message.senderId !== user?.id) setUnreadCount((p) => p + 1);
-      }
+    const unsub = on("new_message", () => {
+      if (location.pathname !== "/chat") setUnread((n) => n + 1);
     });
-    return () => { emit("leave_room", { roomId: activeRoom }); unsub(); };
-  }, [isConnected, activeRoom, emit, on, isOpen, user?.id]);
+    return unsub;
+  }, [on, location.pathname]);
 
-  useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
-
-  const handleSend = (e: FormEvent) => {
-    e.preventDefault();
-    if (!newMessage.trim() || !user) return;
-    emit("send_message", { roomId: activeRoom, content: newMessage.trim(), messageType: "text" });
-    setNewMessage("");
-  };
+  // Hide the button on the /chat page itself
+  if (location.pathname === "/chat") return null;
 
   return (
-    <div className="floating-chat">
-      <button className={`chat-fab ${isOpen ? "active" : ""}`} onClick={() => { setIsOpen(!isOpen); setIsMinimized(false); if (!isOpen) setUnreadCount(0); }} aria-label="Toggle chat">
-        {isOpen ? <CloseIcon /> : <>{<ChatIcon />}{unreadCount > 0 && <span className="chat-fab-badge">{unreadCount > 9 ? "9+" : unreadCount}</span>}</>}
-      </button>
-      {isOpen && (
-        <div className={`chat-widget ${isMinimized ? "minimized" : ""}`}>
-          <div className="chat-widget-header">
-            <div className="chat-widget-title"><ChatIcon /><span>Chat</span><span className={`connection-status ${isConnected ? "connected" : ""}`}>{isConnected ? "●" : "○"}</span></div>
-            <div className="chat-widget-actions"><button className="widget-action-btn" onClick={() => setIsMinimized(!isMinimized)}><MinimizeIcon /></button></div>
-          </div>
-          {!isMinimized && (
-            <>
-              <div className="chat-widget-tabs">
-                {rooms.map((room) => <button key={room.id} className={`chat-tab ${activeRoom === room.id ? "active" : ""}`} onClick={() => { setMessages([]); setActiveRoom(room.id); }}>{room.name}</button>)}
-              </div>
-              <div className="chat-widget-messages">
-                {messages.length === 0 ? <div className="chat-widget-empty"><p>No messages yet</p></div>
-                  : messages.map((message) => (
-                    <div key={message.id} className={`widget-message ${message.senderId === user?.id ? "sent" : "received"}`}>
-                      {message.senderId !== user?.id && <div className="widget-message-sender">{message.senderName}</div>}
-                      <div className="widget-message-content">{message.content}</div>
-                      {message.bookMention && (
-                        <div className="widget-book-mention">
-                          <span>📖 {message.bookMention.title}</span>
-                        </div>
-                      )}
-                      <div className="widget-message-time">{new Date(message.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div>
-                    </div>
-                  ))}
-                <div ref={messagesEndRef} />
-              </div>
-              <form className="chat-widget-input" onSubmit={handleSend}>
-                <input type="text" placeholder="Type a message…" value={newMessage} onChange={(e) => setNewMessage(e.target.value)} disabled={!isConnected} />
-                <button type="submit" disabled={!isConnected || !newMessage.trim()}><SendIcon /></button>
-              </form>
-            </>
-          )}
-        </div>
-      )}
-    </div>
+    <button
+      className="chat-fab"
+      onClick={() => { setUnread(0); navigate("/chat"); }}
+      title="Open Chat"
+      style={{ position: "fixed", bottom: "24px", right: "24px", zIndex: 1000 }}
+    >
+      <ChatIcon />
+      {unread > 0 && <span className="chat-fab-badge">{unread}</span>}
+    </button>
   );
 }
 
@@ -1598,8 +1761,8 @@ function Layout({ children }: { children: ReactNode }) {
         </div>
       </nav>
       <main className="main-content">{children}</main>
+      <FloatingChat />
       <footer className="footer"><p>© 2024 EduLibrary. Built for students and teachers.</p></footer>
-      <FloatingChatWidget />
     </div>
   );
 }
@@ -1618,20 +1781,20 @@ function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        {/* Load PDF.js from CDN */}
-        <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" />
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/dashboard" element={<ProtectedRoute><Layout><DashboardPage /></Layout></ProtectedRoute>} />
-          <Route path="/library" element={<ProtectedRoute><Layout><LibraryPage /></Layout></ProtectedRoute>} />
-          <Route path="/library/:bookId/read" element={<ProtectedRoute><PDFReaderPage /></ProtectedRoute>} />
-          <Route path="/upload" element={<ProtectedRoute><Layout><UploadPage /></Layout></ProtectedRoute>} />
-          <Route path="/permissions" element={<ProtectedRoute><Layout><PermissionsPage /></Layout></ProtectedRoute>} />
-          <Route path="/books" element={<ProtectedRoute><Layout><BooksPage /></Layout></ProtectedRoute>} />
-          <Route path="/books/:id" element={<ProtectedRoute><Layout><BookDetailPage /></Layout></ProtectedRoute>} />
-          <Route path="/chat" element={<ProtectedRoute><Layout><ChatPage /></Layout></ProtectedRoute>} />
-          <Route path="*" element={<Navigate to="/dashboard" replace />} />
-        </Routes>
+        <SocketProvider>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/dashboard" element={<ProtectedRoute><Layout><DashboardPage /></Layout></ProtectedRoute>} />
+            <Route path="/library" element={<ProtectedRoute><Layout><LibraryPage /></Layout></ProtectedRoute>} />
+            <Route path="/library/:bookId/read" element={<ProtectedRoute><PDFReaderPage /></ProtectedRoute>} />
+            <Route path="/upload" element={<ProtectedRoute><Layout><UploadPage /></Layout></ProtectedRoute>} />
+            <Route path="/permissions" element={<ProtectedRoute><Layout><PermissionsPage /></Layout></ProtectedRoute>} />
+            <Route path="/books" element={<ProtectedRoute><Layout><BooksPage /></Layout></ProtectedRoute>} />
+            <Route path="/books/:id" element={<ProtectedRoute><Layout><BookDetailPage /></Layout></ProtectedRoute>} />
+            <Route path="/chat" element={<ProtectedRoute><Layout><ChatPage /></Layout></ProtectedRoute>} />
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          </Routes>
+        </SocketProvider>
       </AuthProvider>
     </BrowserRouter>
   );

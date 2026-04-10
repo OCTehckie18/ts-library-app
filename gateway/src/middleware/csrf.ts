@@ -103,10 +103,7 @@ export function csrfProtection(options: CSRFOptions = {}) {
       return;
     }
 
-    // Rotate token after successful validation (optional, increases security)
-    const newToken = generateCSRFToken();
-    res.cookie(CSRF_COOKIE_NAME, newToken, opts.cookieOptions);
-
+    // Removed token rotation on every request to prevent desync with CORS frontends
     next();
   };
 }
